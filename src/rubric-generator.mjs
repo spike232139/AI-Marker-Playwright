@@ -167,7 +167,7 @@ export async function generateRubric(settings, input, request = requestModel) {
   const scoringMethod = structuredPolicy ? (input.scoringMethod || 'auto') : 'auto';
   const requirements = structuredPolicy ? rubricPolicy({...input,subject,taskType,strictness:mode}) : typeof input.requirements === 'string' ? input.requirements.trim() : rubricRequirements(subject,mode);
   if (!requirements || requirements.length > (structuredPolicy?12000:6000)) throw Error('答案要求提示词为空或超过字数限制');
-  if (input.scoreAllocation !== undefined && typeof input.scoreAllocation !== 'string') throw Error('旧版文字分值说明格式无效');
+  if (input.scoreAllocation !== undefined && typeof input.scoreAllocation !== 'string') throw Error('文字分值说明格式无效');
   const allocation = allocationItems.length
     ? allocationItems.map(item => `${item.label}：${item.maxScore}分`).join('\n')
     : typeof input.scoreAllocation === 'string' ? input.scoreAllocation.trim() : '';

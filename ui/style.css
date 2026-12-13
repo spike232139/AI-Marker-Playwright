@@ -852,7 +852,13 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 #rubricScoreAllocation{min-height:90px}
 #rubricRequirements{min-height:170px}
 #rubricTeacherNotes{min-height:70px}
-.rubric-subject-level{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end}
+.rubric-subject-level{display:grid;grid-template-columns:1fr;gap:8px;align-items:end}
+.rubric-quick-rules{min-width:0;margin:0;padding:9px;border:1px solid var(--line);border-radius:var(--radius-sm)}
+.rubric-quick-rules legend{padding:0 4px;font-size:12px;font-weight:700}
+.rubric-quick-rule-choices{display:flex;flex-wrap:wrap;gap:6px}
+.rubric-quick-rule{padding:5px 9px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--muted);font-size:11px}
+.rubric-quick-rule[aria-pressed="true"]{border-color:var(--brand-line);background:var(--brand-soft);color:var(--brand-strong);font-weight:700}
+.rubric-quick-rules .hint{margin:7px 0 0}
 .rubric-editable{float:right;color:var(--faint);font-size:9px;font-weight:400}
 .rubric-optional{color:var(--faint);font-size:9px;font-weight:400}
 .model-choose{margin-top:6px}

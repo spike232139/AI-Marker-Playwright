@@ -5,6 +5,7 @@ import { generateRubric } from '../src/rubric-generator.mjs';
 import { promptFor } from '../src/domain.mjs';
 import { rubricPolicy, rubricScoringMethods } from '../ui/rubric-prompts.js';
 import { subjectReviewRules } from '../ui/subject-review-rules.js';
+import { subjectTaskTypes } from '../ui/subject-review-rules.js';
 import { withGradingIssueWarnings } from '../src/grading-issues.mjs';
 import { grade } from '../src/models.mjs';
 import { Runner } from '../src/runner.mjs';
@@ -20,6 +21,23 @@ const scenarios = {
   history:{question:'比较两则史料，评价对同一事件的解释。',answer:'比较来源和论证限度。',criteria:'史实与材料2分，评价与比较2分。',checks:[/不同历法/,/一手材料/,/不能仅并列两段/]},
   geography:{question:'比较两地人口增长图，并给出适用措施。',answer:'按相同比较维度及指标分析。',criteria:'比较与数据2分，措施2分。',checks:[/来自.*流向/,/总量、比重、增量、增长率/,/不强行要求所有题都写正反两面/]}
 };
+
+test('高频设问有独立题型提示，混合题仍可由自动识别处理',()=>{
+  const expected={
+    chinese:['language_use','classical_reading'],
+    mathematics:['objective_fill'],
+    physics:['electromagnetic_calc'],
+    chemistry:['organic_synthesis','structure_properties'],
+    biology:['biotechnology','ecology'],
+    politics:['legal_case','logic_reasoning'],
+    history:['comparison_trend','source_criticism'],
+    geography:['spatial_description','physical_process','human_development','open_evaluation']
+  };
+  for(const [subject,types] of Object.entries(expected))for(const type of types){
+    assert.ok(subjectTaskTypes[subject][type],`${subject}.${type}`);
+    assert.ok(subjectTaskTypes[subject][type].guidance.length>30);
+  }
+});
 
 for(const [subject,scenario] of Object.entries(scenarios)){
   test(`${subject}: real task boundaries survive generation, saving and all three grading modes`,async()=>{
