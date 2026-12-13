@@ -496,7 +496,7 @@ export function createEnhancements({getConfig,save,action,markDirty,renderPreset
   function updateHistorySummary(){
     const source=$('historyJson')?.textContent||'';if(!source.trim())return;
     let record;try{record=JSON.parse(source);}catch{return;}
-    const states={loading:'获取图片',grading:'模型评分',review:'待确认',filled:'已填分',submitted:'已提交',paused:'已暂停',uncertain:'提交待核对',submitting:'提交中','resolved-not-submitted':'已确认未提交'};
+    const states={loading:'获取图片',grading:'模型评分',review:'待确认',filling:'正在填分',filled:'已填分',submitted:'已提交',paused:'已暂停',uncertain:'提交待核对',submitting:'提交中','resolved-not-submitted':'已确认未提交'};
     const modes={trial:'人工确认',normal:'倒计时提交',unattended:'无人值守'};
     if($('historySummaryTask'))$('historySummaryTask').textContent=$('workspaceCards')?.querySelector('.workspace-card.active .workspace-card-name')?.textContent?.trim() || getConfig()?.workspaceName || $('workspaceSelect')?.selectedOptions?.[0]?.textContent?.split(' · ')[0] || '当前任务';
     if($('historySummaryPreset'))$('historySummaryPreset').textContent=record.presetName || '未记录';

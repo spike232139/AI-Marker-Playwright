@@ -1,6 +1,14 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 240000;
+export const MAX_MODEL_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+class ModelResponseTooLargeError extends Error {
+  constructor() {
+    super(`模型响应过大，超过 ${MAX_MODEL_RESPONSE_BYTES / 1024 / 1024} MiB，已停止接收。请检查接口或缩短输出。`);
+    this.code = 'MODEL_RESPONSE_TOO_LARGE';
+  }
+}
 
 async function retryDelay(ms, signal) {
   try { await delay(ms, undefined, { signal }); } catch (error) { signal?.throwIfAborted(); throw error; }
@@ -26,7 +34,8 @@ export async function listModels(provider,signal) {
   for(let page=0;page<20;page++){
     const response=await fetch(address,{headers:provider.protocol==='gemini'?{'x-goog-api-key':key}:{Authorization:`Bearer ${key}`},signal:combined});
     if(!response.ok)throw Error(`模型目录请求失败（${response.status}）`);
-    let value;try{value=await response.json();}catch{throw Error('模型目录接口返回的不是JSON');}
+    const text = await readModelResponseText(response);
+    let value;try{value=JSON.parse(text);}catch{throw Error('模型目录接口返回的不是JSON');}
     if(value.error)throw Error(value.error.message || '模型目录服务返回错误');
     const rows=provider.protocol==='gemini'?value.models:Array.isArray(value)?value:value.data;
     if(!Array.isArray(rows))throw Error('模型目录响应格式无法识别，已保留原目录；可手动添加模型');
@@ -432,6 +441,24 @@ export function extractHttpErrorSummary(text) {
   return sanitized.length > 180 ? `${sanitized.slice(0, 180)}…` : sanitized;
 }
 
+async function readModelResponseText(response, onChunk) {
+  if (!response.body) return '';
+  if (!response.headers.has('content-encoding') && Number(response.headers.get('content-length')) > MAX_MODEL_RESPONSE_BYTES) {
+    await response.body.cancel();
+    throw new ModelResponseTooLargeError();
+  }
+  const decoder = new TextDecoder();
+  let bytes = 0, text = '';
+  for await (const chunk of response.body) {
+    if (!chunk.byteLength) continue;
+    bytes += chunk.byteLength;
+    if (bytes > MAX_MODEL_RESPONSE_BYTES) throw new ModelResponseTooLargeError();
+    onChunk?.();
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 async function fetchTextWithIdleTimeout(url, init, outerSignal, idleMs) {
   const timeoutController = new AbortController();
   const combinedSignal = outerSignal
@@ -446,15 +473,7 @@ async function fetchTextWithIdleTimeout(url, init, outerSignal, idleMs) {
   try {
     const response = await fetch(url, { ...init, signal: combinedSignal });
     resetTimer();
-    if (!response.body) return { response, text: '' };
-    const decoder = new TextDecoder();
-    let text = '';
-    for await (const chunk of response.body) {
-      if (chunk?.length) resetTimer();
-      text += decoder.decode(chunk, { stream: true });
-    }
-    text += decoder.decode();
-    return { response, text };
+    return { response, text: await readModelResponseText(response, resetTimer) };
   } finally {
     clearTimeout(timer);
   }
@@ -560,6 +579,10 @@ export async function requestModel(provider, model, prompt, images, signal, budg
       ));
     } catch (cause) {
       signal?.throwIfAborted();
+      if (cause instanceof ModelResponseTooLargeError) {
+        cause.modelRequestFailure = { model, type: '模型响应过大', code: cause.code, attempts: attempt + 1, limitBytes: MAX_MODEL_RESPONSE_BYTES };
+        throw cause;
+      }
       const code = cause?.cause?.code || cause?.code || '';
       const causeMessage = cause?.cause?.message || cause?.message || '';
       const temporary = cause?.name === 'TimeoutError'

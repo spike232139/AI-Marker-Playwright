@@ -4,6 +4,14 @@ import { grade } from './models.mjs';
 import { detectBlank, blankReferenceWarning } from './blank.mjs';
 import { selectFewShotCorrections } from './correction-feedback.mjs';
 
+function isRepeatedModelProgress(previous, current) {
+  return previous && (current.status === 'requesting' || current.status === 'retrying')
+    && previous.status === current.status && previous.attempt === current.attempt
+    && previous.provider === current.provider && previous.model === current.model
+    && previous.startedAt === current.startedAt
+    && (!current.message || previous.message === current.message);
+}
+
 export class Runner {
   constructor(platform, store, settings, review, modelGrade = grade, coordinator) {
     Object.assign(this, { platform, store, settings, review, modelGrade, coordinator }); this.controller = new AbortController(); this.count = 0;
@@ -13,7 +21,7 @@ export class Runner {
     const signal = this.controller.signal;
     let previous, record, release, buildRecordTiming;
     try {
-      if (this.store.hasStates ? this.store.hasStates(['submitting', 'uncertain']) : this.store.records().some(r => r.state === 'submitting' || r.state === 'uncertain')) throw Error('存在提交状态不明的历史记录；先人工核对，不自动重交');
+      if (this.store.hasStates ? this.store.hasStates(['filling', 'submitting', 'uncertain']) : this.store.records().some(r => ['filling', 'submitting', 'uncertain'].includes(r.state))) throw Error('存在填分或提交状态不明的历史记录；先人工核对，不自动重跑');
       while (!signal.aborted) {
         const snapshot = await this.platform.ready(previous, signal, this.settings.mode !== 'trial', true);
         if (!snapshot) { this.store.log('completed'); return { count: this.count, completed:true, reason: '本题阅卷完成，请在网站选择留在当前题或切换下一题；切题后核对评分方案再开始。' }; }
@@ -23,7 +31,11 @@ export class Runner {
         if (!config) throw Error('当前任务没有适用方案');
         validateConfig(config);
         if (config.scoring?.units?.length && config.scoring.units.length !== snapshot.units.length) throw Error('方案评分单元与页面不一致');
-        if (this.store.hasIdentityInStates ? this.store.hasIdentityInStates(snapshot.identity, ['submitted']) : this.store.records().some(r => r.identity === snapshot.identity && r.state === 'submitted')) throw Error('当前答卷已提交过，禁止重复处理');
+        const hasIdentityInStates = states => this.store.hasIdentityInStates
+          ? this.store.hasIdentityInStates(snapshot.identity, states)
+          : this.store.records().some(r => r.identity === snapshot.identity && states.includes(r.state));
+        if (hasIdentityInStates(['submitted'])) throw Error('当前答卷已提交过，禁止重复处理');
+        if (hasIdentityInStates(['filled'])) throw Error('当前答卷已有“已填分”记录。请到历史记录核实网站提交状态；如尚未提交，确认“还没提交”后才可重新评分。');
         release?.(); release = this.coordinator?.acquire(snapshot.identity, this.store);
         const paperStartedAt = Date.now();
         let imageLoadMs = 0, blankDetectMs = 0, gradingMs = 0, reviewWaitMs = 0, submitMs = 0, gradingPhaseStartedAt = 0;
@@ -61,7 +73,10 @@ export class Runner {
           };
         };
         if (!config.calibrationExamples && typeof this.store.records === 'function') {
-          const examples = selectFewShotCorrections(this.store.records(), presetName);
+          const corrections = typeof this.store.correctionRecords === 'function'
+            ? this.store.correctionRecords(presetName)
+            : this.store.records();
+          const examples = selectFewShotCorrections(corrections, presetName);
           if (examples.length) config.calibrationExamples = examples;
         }
         this.store.save(record); this.store.log('loading', { id: record.id });
@@ -86,10 +101,12 @@ export class Runner {
           result = await this.modelGrade(config, this.settings, images.map(i => i.data), signal, progress=>{
             record.modelProgress ||= {};
             const prev = record.modelProgress[progress.role];
-            record.modelProgress[progress.role] = {
+            const current = {
               ...(prev?.startedAt ? { startedAt: prev.startedAt } : {}),
               ...progress
             };
+            if (isRepeatedModelProgress(prev, current)) return;
+            record.modelProgress[progress.role] = current;
             this.store.save(record);
             this.store.log('model-progress',{id:record.id,...progress});
           });
@@ -115,6 +132,7 @@ export class Runner {
         if (decision === 'stop') { record.timing = buildRecordTiming(true); record.state = 'paused'; this.store.save(record); return { count: this.count, reason: '用户停止，评分已保存' }; }
         const submitStartedAt = Date.now();
         const scores = Array.isArray(record.result.subScores) && record.result.subScores.length ? record.result.subScores.map(s => s.score) : [record.result.score];
+        record.state = 'filling'; this.store.save(record);
         await this.platform.fill(snapshot, scores);
         signal.throwIfAborted();
         if (decision === 'fill') { submitMs = Math.max(0, Date.now() - submitStartedAt); record.timing = buildRecordTiming(true); record.state = 'filled'; this.store.save(record); return { count: this.count, reason: '已填分，等待用户在网站提交' }; }
@@ -134,7 +152,7 @@ export class Runner {
       if (record && error.modelRequestFailure) record.modelRequestFailure = error.modelRequestFailure;
       if (record) {
         if (buildRecordTiming) record.timing = buildRecordTiming(true);
-        record.state = record.state === 'submitting' ? 'uncertain' : record.state === 'submitted' ? 'submitted' : 'paused';
+        record.state = ['filling', 'submitting'].includes(record.state) ? 'uncertain' : record.state === 'submitted' ? 'submitted' : 'paused';
         record.error = error.message;
         this.store.save(record);
       }

@@ -12,6 +12,7 @@ import { SuitePlatform as ZhixuePlatform } from './suite-platform.mjs';
 import { installSuiteAdapters } from './suite-adapters.mjs';
 import { fieldText, validateConfig, validateResult } from './domain.mjs';
 import { exportHistory, enrichStudents } from './export.mjs';
+import { resolveRecord } from './record-resolution.mjs';
 import { chooseExportDirectory } from './export-folder.mjs';
 import { listModels } from './models.mjs';
 import { generateRubric } from './rubric-generator.mjs';
@@ -26,6 +27,25 @@ import { installImageProvenance } from './image-provenance.mjs';
 
 const defaultRoot = fileURLToPath(new URL('..', import.meta.url));
 const text = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); };
+const MAX_REQUEST_BODY_BYTES = 25 * 1024 * 1024;
+
+async function readRequestBody(req) {
+  const checkSize = bytes => {
+    if (bytes > MAX_REQUEST_BODY_BYTES) {
+      throw Object.assign(Error(`请求体过大，不能超过 ${MAX_REQUEST_BODY_BYTES / 1024 / 1024} MiB`), { code: 'REQUEST_BODY_TOO_LARGE' });
+    }
+  };
+  checkSize(Number(req.headers['content-length']));
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.byteLength;
+    checkSize(bytes);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, bytes);
+}
+
 function writeJsonAtomic(targetPath, value) {
   const tmpPath = `${targetPath}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(value, null, 2));
@@ -49,7 +69,7 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
     const locks = new Map(), stores = new Set();
     coordinator = { stores, acquire(identity, ownStore) {
       if (locks.has(identity)) throw Error('另一并发任务正在处理同一答卷，已暂停');
-      for (const other of stores) if (other !== ownStore && (other.hasIdentityInStates ? other.hasIdentityInStates(identity, ['submitted','filled','uncertain','submitting']) : other.records().some(r => r.identity === identity && ['submitted','filled','uncertain','submitting'].includes(r.state)))) throw Error('另一任务已填分、提交或有待核对记录，请先核对同一答卷');
+      for (const other of stores) if (other !== ownStore && (other.hasIdentityInStates ? other.hasIdentityInStates(identity, ['submitted','filled','filling','uncertain','submitting']) : other.records().some(r => r.identity === identity && ['submitted','filled','filling','uncertain','submitting'].includes(r.state)))) throw Error('另一任务已填分、提交或有待核对记录，请先核对同一答卷');
       const owner = Symbol(); locks.set(identity, owner);
       return () => { if (locks.get(identity) === owner) locks.delete(identity); };
     } };
@@ -89,7 +109,7 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
     originalSave(record);
     if (state.running) {
       state.record = structuredClone(record);
-      state.phase = { loading: '正在获取图片', grading: '模型正在评分', review: '请确认评分', submitting: '正在确认提交', submitted: '已提交，等待下一份', paused: '已暂停', uncertain: '提交状态待核对', filled: '已填分' }[record.state] || record.state;
+      state.phase = { loading: '正在获取图片', grading: '模型正在评分', review: '请确认评分', filling: '正在填分', submitting: '正在确认提交', submitted: '已提交，等待下一份', paused: '已暂停', uncertain: '提交状态待核对', filled: '已填分' }[record.state] || record.state;
       if(record.state==='grading' && record.modelProgress)state.reason=Object.values(record.modelProgress).map(p=>`${p.role} ${p.model}：${({requesting:'等待模型返回',retrying:'网络重试中',completed:'已完成',failed:'失败',cancelled:'已取消'})[p.status] || p.status}`).join('；');
       if (record.state === 'submitted') state.count++;
       if (record.state === 'review' && (record.result?.formatWarning || record.result?.recognitionWarning)) {
@@ -252,9 +272,9 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
         if (!target) throw Error('并发任务不存在，请重新选择');
         if (req.method !== 'GET' && (req.method !== 'POST' || req.headers.origin !== origin)) { text(res,403,{error:'请求来源无效'}); return; }
         url.searchParams.delete('workspace');
-        let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 25 * 1024 * 1024) throw Error('文件过大'); }
+        const body = await readRequestBody(req);
         const response = await fetch(target.app.url + url.pathname + url.search, { method:req.method, headers:{ Cookie:target.cookie, Origin:target.app.url, 'Content-Type':'application/json' }, ...(req.method === 'POST' ? {body} : {}) });
-        res.writeHead(response.status, Object.fromEntries(['content-type','content-disposition','cache-control'].map(k=>[k,response.headers.get(k)]).filter(([,v])=>v))); res.end(Buffer.from(await response.arrayBuffer())); return;
+        res.writeHead(response.status, Object.fromEntries(['content-type','content-disposition','cache-control','deprecation','warning'].map(k=>[k,response.headers.get(k)]).filter(([,v])=>v))); res.end(Buffer.from(await response.arrayBuffer())); return;
       }
       if (req.method === 'GET') {
         if (url.pathname === '/api/state') { const { liveRecord, ...publicState } = state; text(res, 200, { ...publicState, adaptationDebug:adaptationDebug.status, events }); return; }
@@ -264,19 +284,23 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
           const presetName = url.searchParams.get('preset') ?? cfg.active ?? '';
           const targetPreset = presetName ? cfg.presets?.[presetName] : null;
           const existingText = targetPreset ? [fieldText(targetPreset.rubric), targetPreset.calibrationNotes || ''].join('\n') : '';
-          text(res, 200, summarizeCorrections(store.records(), presetName, { existingText }));
+          const records = presetName ? store.recordsByPreset(presetName) : store.records();
+          text(res, 200, summarizeCorrections(records, presetName, { existingText }));
           return;
         }
         if (url.pathname === '/api/metrics') {
           const preset = url.searchParams.get('preset');
-          const records = store.records();
-          const filtered = preset ? records.filter(r => r.presetName === preset) : records;
+          const filtered = preset ? store.recordsByPreset(preset) : store.records();
           text(res, 200, summarizeTaskMetrics(filtered));
           return;
         }
         if (url.pathname === '/api/history') {
           const hasPaging = ['page', 'pageSize', 'state', 'search', 'arbitrated', 'corrected', 'alerted', 'gradingIssues'].some(key => url.searchParams.has(key));
-          if (!hasPaging) { text(res, 200, store.records()); return; }
+          if (!hasPaging) {
+            res.setHeader('Deprecation', new Date().toUTCString());
+            res.setHeader('Warning', '299 - "Unpaged history is deprecated; use page and pageSize parameters"');
+            text(res, 200, store.records()); return;
+          }
           text(res, 200, store.historyPage({
             page: url.searchParams.get('page'), pageSize: url.searchParams.get('pageSize'),
             state: url.searchParams.get('state') || '', search: url.searchParams.get('search') || '',
@@ -297,12 +321,14 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
         if (url.pathname === '/api/export') {
           const format = url.searchParams.get('format'); if (!['json', 'csv', 'html'].includes(format)) throw Error('导出格式无效');
           const destination = path.join(data, `export.${format}`); exportHistory(enrichStudents(store.records(), path.join(data, 'diagnostics', 'submission-observations.jsonl')), destination);
-          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="history.${format}"` }); res.end(fs.readFileSync(destination)); return;
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="history.${format}"` });
+          const stream = fs.createReadStream(destination);
+          stream.on('error', error => res.destroy(error)); stream.pipe(res); return;
         }
       }
       if (req.method !== 'POST' || req.headers.origin !== origin) { text(res, 403, { error: '请求来源无效' }); return; }
-      let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 25 * 1024 * 1024) throw Error('文件过大'); }
-      const input = body ? JSON.parse(body) : {};
+      const body = await readRequestBody(req);
+      const input = body.length ? JSON.parse(body.toString('utf8')) : {};
       switch (url.pathname) {
         case '/api/workspaces': {
           if (child) throw Error('只能在主控制台新建任务');
@@ -515,10 +541,10 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
           return;
         }
         case '/api/resolve': {
-          if (state.running) throw Error('请先暂停');
+          if (state.running || state.starting) throw Error('请先暂停');
           const record = store.getById(input.id);
-          if (!record || !['uncertain', 'submitting'].includes(record.state) || !['submitted', 'not-submitted'].includes(input.outcome)) throw Error('核对记录无效');
-          record.state = input.outcome === 'submitted' ? 'submitted' : 'resolved-not-submitted'; record.manuallyResolved = true; originalSave(record); note('提交状态已人工核对'); break;
+          resolveRecord(record, input.outcome, { source: 'web', note: typeof input.note === 'string' ? input.note.trim().slice(0, 500) : '' });
+          originalSave(record); store.log('submission-resolved', { id: record.id, ...record.resolutionAudit.at(-1) }); note('提交状态已人工核对'); break;
         }
         case '/api/blank': {
           if (state.running) throw Error('请先暂停'); const record = store.getById(input.id);
@@ -542,7 +568,12 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
         default: text(res, 404, { error: '接口不存在' }); return;
       }
       text(res, 200, { ok: true });
-    } catch (error) { note(error.message, 'attention'); text(res, 400, { error: error.message }); }
+    } catch (error) {
+      const tooLarge = error.code === 'REQUEST_BODY_TOO_LARGE';
+      if (tooLarge) req.resume();
+      note(error.message, 'attention');
+      text(res, tooLarge ? 413 : 400, { error: error.message });
+    }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`;
   if (!child && fs.existsSync(path.join(root,'sessions'))) {

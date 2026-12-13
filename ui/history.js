@@ -202,7 +202,11 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
     renderImages($('historyImages'), record);
     $('historyJson').textContent = JSON.stringify(record, null, 2);
     renderResultDetails($('historyReadable'), record, true);
-    for (const id of ['resolveYes', 'resolveNo']) $(id).hidden = !['uncertain', 'submitting'].includes(record.state);
+    const canResolveSubmission = ['filling', 'uncertain', 'submitting', 'filled'].includes(record.state);
+    $('resolveYes').hidden = !canResolveSubmission;
+    $('resolveNo').hidden = !canResolveSubmission;
+    $('resolveYes').textContent = record.state === 'filled' ? '我已核实：此前已提交' : '我已去网站核实：确实提交成功了';
+    $('resolveNo').textContent = record.state === 'filled' ? '我已核实：尚未提交（允许重跑）' : '我已去网站核实：还没提交';
     $('historyDialogTitle').textContent = wasArbitrated(record) ? '评阅详情 · 已仲裁' : '评阅详情';
     if(record.submissionCode) $('historyDialogTitle').textContent += ` · ${record.submissionCode}`;
     syncNavButtons();

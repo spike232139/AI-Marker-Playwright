@@ -828,6 +828,15 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 .rubric-panel-heading h3{margin:0 0 2px;font-size:12px}
 .rubric-panel-heading>span{color:var(--faint);font-size:10px}
 .rubric-score-numbers{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.rubric-allocation-fieldset{min-width:0;margin:0;padding:9px;border:1px solid var(--line);border-radius:var(--radius-xs)}
+.rubric-allocation-fieldset legend{padding:0 5px;font-size:10px;font-weight:600}
+.rubric-allocation-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(82px,112px) auto;gap:6px;margin:6px 0}
+.rubric-allocation-row input{min-width:0;margin:0}
+.rubric-allocation-row button{padding:5px 8px;font-size:10px}
+.rubric-legacy-allocation{padding:0 9px;border:1px solid var(--line);border-radius:var(--radius-xs);background:var(--surface-2)}
+.rubric-legacy-allocation>summary{min-height:30px;font-size:10px}
+.rubric-legacy-allocation>label{padding-bottom:8px}
+#rubricAllocationSummary.invalid{color:var(--warning)}
 .rubric-policy-summary{padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-xs);background:var(--surface-2);font-size:10px;line-height:1.65}
 .rubric-policy-summary p{margin:3px 0}
 .rubric-prompt-details{padding:0 10px;border:1px solid var(--line);border-radius:var(--radius-xs);background:var(--surface-2)}
@@ -840,7 +849,7 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 #rubricWarnings{color:var(--warning);font-size:11px;line-height:1.7}
 #rubricGeneratorDialog .model-choice-list{max-height:240px;padding:0}
 #generateRubric{min-height:38px}
-#rubricScoreAllocation{min-height:150px}
+#rubricScoreAllocation{min-height:90px}
 #rubricRequirements{min-height:170px}
 #rubricTeacherNotes{min-height:70px}
 .rubric-subject-level{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end}
