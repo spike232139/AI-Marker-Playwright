@@ -18,7 +18,7 @@ const [command = 'help', ...args] = process.argv.slice(2);
 const root = fileURLToPath(new URL('..', import.meta.url));
 const configFile = path.resolve(args[0] || 'config.json');
 const dataDir = path.join(root, 'data');
-const help = `智学网Playwright迁移版
+const help = `阅卷工作台
   npm run tool -- login [配置文件]        打开专用浏览器，手动登录
   npm run tool -- diagnose [配置文件]     只读检查阅卷区域
   npm run tool -- run [配置文件]          评阅；默认人工确认

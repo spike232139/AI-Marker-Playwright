@@ -166,8 +166,8 @@ const subjectSolutionPolicies = new Map([
   ['mathematics', {grading:mathematicsSolutionPolicy, carry:''}]
 ]);
 
-function physicsSolutionPolicyFor(taskType) {
-  const excludeBraking = Boolean(taskType && subjectTaskTypes.physics?.[taskType]?.excludeBraking);
+function physicsSolutionPolicyFor(taskType, excludeBrakingOverride=false) {
+  const excludeBraking = excludeBrakingOverride || Boolean(taskType && subjectTaskTypes.physics?.[taskType]?.excludeBraking);
   return (excludeBraking
     ? [physicsSolutionPolicy, physicsVectorPolicy, physicsEquivalencePolicy]
     : [physicsSolutionPolicy, physicsBrakingExample, physicsVectorPolicy, physicsEquivalencePolicy]
@@ -212,7 +212,7 @@ const humanitiesFeedbackPolicy = '评分反馈要求：分清“核心观点/采
 
 const humanitiesRuleWritingPolicy = '文科与综合题标准须按小问写明各采分点、可认可的等价概括、模块与主体限定，并将宽严落实到正文（宽松写清等价与宽容边界，正常写清要点与材料结合要求，严格写清术语、依据与细节扣分上限）；默写/客观题按答案项判分，写作按维度定档并明确缺题/字数等硬条款；不生搬数理过程与错算延续规则，不得出现“酌情扣分”。';
 
-export function solutionGradingPolicy({subject='',strictness='normal',useCustomPrompt=false,scoringMethod='auto',taskType=''}={}) {
+export function solutionGradingPolicy({subject='',strictness='normal',useCustomPrompt=false,scoringMethod='auto',taskType='',excludeBraking=false}={}) {
   const feedbackPolicy = HUMANITIES_SUBJECTS.has(subject) ? humanitiesFeedbackPolicy : solutionFeedbackPolicy;
   const taskPolicy = useCustomPrompt ? '' : taskTypePolicy(subject, taskType);
   if (scoringMethod === 'answers') {
@@ -258,7 +258,7 @@ export function solutionGradingPolicy({subject='',strictness='normal',useCustomP
     ].filter(Boolean).join('\n');
   }
   const policy = subjectSolutionPolicies.get(subject);
-  const subjectGrading = subject === 'physics' ? physicsSolutionPolicyFor(taskType) : policy?.grading;
+  const subjectGrading = subject === 'physics' ? physicsSolutionPolicyFor(taskType,excludeBraking) : policy?.grading;
   const strictnessPolicy = useCustomPrompt
     ? '解答题宽严与给分边界遵守教师自定义要求。'
     : subject === 'physics'
@@ -284,7 +284,7 @@ export function solutionGradingPolicy({subject='',strictness='normal',useCustomP
 
 export const solutionRuleWritingPolicy='过程题标准须写明有效解法、合并步骤与错算延续条款，避免逐字照搬参考步骤；并将所选宽严落实到各小问正文（宽松写清答案正确且有相关过程即给满分、不苛求严谨完整的边界，正常写清过程足以支持结论给满分、不足按有效内容给部分分的依据与扣分，严格补充本题适用细节及扣分，不把三档写成同一套要求）。客观选择、填空不套用解答题过程要求；写作、开放论述按题型评价，不生搬数值与原始方程。写定首错扣分点、后续保留条件与新错规则（未指定按默认并在warnings说明）；执行正文中不得以“建议扣分”“酌情扣分”或未定方案代替确定条款，缺条件在warnings提出，不擅改教师原意。';
 
-export function rubricPolicy({subject='',strictness='normal',scoringMethod='auto',taskType='',notes='',useCustomPrompt=false,customRequirements='' }={}) {
+export function rubricPolicy({subject='',strictness='normal',scoringMethod='auto',taskType='',excludeBraking=false,notes='',useCustomPrompt=false,customRequirements='' }={}) {
   if(!Object.hasOwn(rubricScoringMethods,scoringMethod))throw Error('给分方式选项无效');
   if(taskType && !isValidTaskType(subject,taskType))throw Error('题型细分选项无效');
   if(typeof notes!=='string'||notes.length>2000)throw Error('本题补充要求最多2000字');
@@ -308,7 +308,7 @@ export function rubricPolicy({subject='',strictness='normal',scoringMethod='auto
       : HUMANITIES_SUBJECTS.has(subject)
         ? humanitiesRuleWritingPolicy
         : solutionRuleWritingPolicy;
-  return `${template}\n给分方式：${rubricScoringMethods[scoringMethod].label}。${methodText}\n${activeTeacherRules}\n${solutionGradingPolicy({subject,strictness,useCustomPrompt,scoringMethod,taskType})}\n${writingPolicy}\n编写标准时，将上述宽严口径落实为各小问可执行的细节容错范围、实际扣分条款和反馈要求，而不是只在末尾标注“宽松/严格”。${notes.trim()?`\n本题补充要求（教师填写）：${notes.trim()}`:''}`;
+  return `${template}\n给分方式：${rubricScoringMethods[scoringMethod].label}。${methodText}\n${activeTeacherRules}\n${solutionGradingPolicy({subject,strictness,useCustomPrompt,scoringMethod,taskType,excludeBraking})}\n${writingPolicy}\n编写标准时，将上述宽严口径落实为各小问可执行的细节容错范围、实际扣分条款和反馈要求，而不是只在末尾标注“宽松/严格”。${notes.trim()?`\n本题补充要求（教师填写）：${notes.trim()}`:''}`;
 }
 
 export function rubricGenerationSettings(saved={}) {

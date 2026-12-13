@@ -290,7 +290,7 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   assert.equal(await page.locator('#rubricStrictness').count(),0);
   assert.equal(await page.locator('#rubricStrictnessDisplay').count(),0);
   assert.equal(await page.locator('.rubric-subject-level #rubricSubject').count(),1);
-  assert.equal(await page.locator('.rubric-subject-level #rubricTaskType').count(),1);
+  assert.equal(await page.locator('#rubricTaskType').count(),0);
   assert.match(await page.locator('#rubricPolicySummary').innerText(),/不苛求过程严谨或完整/);
   assert.equal(await page.locator('#rubricModel').getAttribute('list'),null);
   await page.locator('#rubricChooseModel').click();
@@ -306,7 +306,18 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   assert.equal(await page.locator('#rubricScoringMethod').inputValue(),'auto');
   assert.equal(await page.locator('#rubricPromptDetails').getAttribute('open'),null);
   assert.equal(await page.locator('#rubricRequirements').evaluate(el=>el.readOnly),true);
+  assert.equal(await page.locator('#rubricLegacyAllocationDetails').isVisible(),false);
+  await page.locator('#rubricLegacyAllocationDetails').evaluate(element=>{element.hidden=false;});
   assert.equal(await page.locator('#rubricSubject option').count(),10);
+  await page.locator('#rubricSubject').selectOption('geography');
+  assert.doesNotMatch(await page.locator('#rubricPolicySummary').innerText(),/过程足以支持结论/);
+  await page.locator('#rubricQuickRuleChoices button').filter({hasText:'空间分布与地理特征描述'}).click();
+  assert.match(await page.locator('#rubricTeacherNotes').inputValue(),/总体特征/);
+  assert.equal(await page.locator('#rubricQuickRuleChoices button').filter({hasText:'空间分布与地理特征描述'}).getAttribute('aria-pressed'),'true');
+  await page.locator('#rubricTeacherNotes').fill(`${await page.locator('#rubricTeacherNotes').inputValue()}\n教师保留说明`);
+  await page.locator('#rubricSubject').selectOption('english');
+  assert.equal(await page.locator('#rubricTeacherNotes').inputValue(),'教师保留说明');
+  await page.locator('#rubricTeacherNotes').fill('');
   for(const [subject,entry] of Object.entries(rubricSubjects)){
     await page.locator('#rubricSubject').selectOption(subject);
     assert.match(await page.locator('#rubricPolicySummary').innerText(),new RegExp(entry.label));
@@ -331,6 +342,8 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   await page.locator('#rubricSubject').selectOption('physics');
   await page.locator('#rubricMaxScore').fill('4');
   assert.equal(await page.locator('#rubricRoundStep').inputValue(),'1');
+  assert.equal(await page.locator('#rubricLegacyAllocationDetails').isVisible(),false);
+  await page.locator('#rubricLegacyAllocationDetails').evaluate(element=>{element.hidden=false;});
   await page.locator('#rubricLegacyAllocationDetails summary').click();
   await page.locator('#rubricScoreAllocation').fill('第一空2分，第二空2分，忽略图片原分值');
   const allocation = [{label:'第一空',maxScore:2},{label:'第二空',maxScore:2}];
@@ -544,7 +557,7 @@ test('调试网址同步、空录制提示和保存不清空阅卷方案草稿',
  assert.equal(await page.locator('#adaptName').inputValue(),'测试阅卷网站');
 });
 
-test('题型细分下拉联动实时预览、传递保存并与已保存标准同步回显', {timeout:30000}, async t=>{
+test('快捷规则标签可组合、写入补充要求并随方案保存', {timeout:30000}, async t=>{
   let receivedInput=null;
   const fixture=http.createServer(async(req,res)=>{
     let body='';for await(const chunk of req)body+=chunk;
@@ -567,29 +580,37 @@ test('题型细分下拉联动实时预览、传递保存并与已保存标准�
   await page.goto(app.url);await page.locator('[data-tab=presets]').click();
   await page.locator('#question').fill('电路实验题');await page.locator('#answer').fill('正确测量');
   await page.locator('#openRubricGenerator').click();
-  assert.equal(await page.locator('#rubricTaskType').isDisabled(),true);
+  assert.equal(await page.locator('#rubricTaskType').count(),0);
+  assert.equal(await page.locator('#rubricQuickRuleChoices button').count(),0);
   await page.locator('#rubricSubject').selectOption('physics');
-  assert.equal(await page.locator('#rubricTaskType').isEnabled(),true);
-  await page.locator('#rubricTaskType').selectOption('electricity_exp');
+  await page.locator('#rubricQuickRuleChoices button').filter({hasText:'电路与实验探究'}).click();
+  await page.locator('#rubricQuickRuleChoices button').filter({hasText:'电磁学计算'}).click();
+  const notes=await page.locator('#rubricTeacherNotes').inputValue();
+  assert.match(notes,/实验核对读数估读/);
+  assert.match(notes,/受力与感应方向/);
   const preview=await page.locator('#rubricRequirements').inputValue();
-  assert.match(preview,/题型细分核验（电磁\/电路\/实验）/);
+  assert.match(preview,/本题补充要求（教师填写）/);
+  assert.match(preview,/实验核对读数估读/);
   assert.doesNotMatch(preview,/刹车区间的充分证据示例/);
   await page.locator('#rubricMaxScore').fill('4');
   await page.locator('#generateRubric').click();
   await page.locator('#rubricDraft').waitFor({state:'visible'});
-  assert.match(receivedInput.messages[0].content[0].text,/题型细分：电磁学／电路与实验/);
+  assert.equal(receivedInput.taskType,undefined);
+  assert.match(receivedInput.messages[0].content[0].text,/受力与感应方向/);
   await page.locator('#applyGeneratedRubric').click();
   await page.locator('#savePreset').click();
   await page.waitForFunction(()=>document.querySelector('#dirtyBadge').hidden);
   const saved=JSON.parse(fs.readFileSync(path.join(root,'config.json'),'utf8')).presets[cfg.active];
-  assert.equal(saved.rubricGeneration.taskType,'electricity_exp');
-  assert.match(saved.rubric.text || saved.rubric,/题型细分：电磁学／电路与实验。/);
+  assert.equal(saved.rubricGeneration.taskType,'');
+  assert.match(saved.rubricGeneration.notes,/受力与感应方向/);
+  assert.doesNotMatch(saved.rubric.text || saved.rubric,/题型细分：/);
   await page.reload();await page.locator('[data-tab=presets]').click();
   await page.locator('#openRubricGenerator').click();
-  assert.equal(await page.locator('#rubricTaskType').inputValue(),'electricity_exp');
+  assert.equal(await page.locator('#rubricTaskType').count(),0);
+  assert.equal(await page.locator('#rubricQuickRuleChoices button[aria-pressed="true"]').count(),2);
   await page.locator('#closeRubricGenerator').click();
   await page.locator('#rubric').fill('第一问：满分4分\n按翻译采分点给分。\n学科：语文。\n题型细分：文言文翻译。\n评分口径：正常；给分方式为按要点／步骤给分。');
   await page.locator('#openRubricGenerator').click();
   assert.equal(await page.locator('#rubricSubject').inputValue(),'chinese');
-  assert.equal(await page.locator('#rubricTaskType').inputValue(),'translation');
+  assert.equal(await page.locator('#rubricTaskType').count(),0);
 });
