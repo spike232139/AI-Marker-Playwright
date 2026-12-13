@@ -58,7 +58,7 @@ function isFatalConfigOrAuthError(error) {
 }
 
 function isRecoverableReviewerError(error) {
-  if (isFatalConfigOrAuthError(error)) return false;
+  if (error?.code === 'MODEL_RESPONSE_TOO_LARGE' || isFatalConfigOrAuthError(error)) return false;
   if (error?.modelRequestFailure) return true;
   return /请求超时|HTTP (?:400|408|422|429|5\d\d)\b|网络连接|网络请求失败|接口暂时不可达|空正文|截断|未正常结束|未完整结束|无效JSON|不是完整合法的JSON|多次重试后仍未获得有效响应|预算用尽|upstream|http\/2|stream\s*(?:failed|error|closed|reset)|bad\s*gateway|overloaded|service\s*(?:temporarily\s*)?unavailable|模型服务返回错误/iu.test(String(error?.message || ''));
 }
@@ -188,13 +188,14 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
       try {
         text = await requestModel({ ...provider, jsonMode: provider.jsonMode !== false, timeoutMs: provider.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS, reasoningEffort: entry.reasoningEffort, temperature: workflow.temperature === undefined ? DEFAULT_GRADING_TEMPERATURE : workflow.temperature, maxOutputTokens: workflow.outputLimitEnabled === false ? undefined : workflow.maxOutputTokens || provider.maxOutputTokens }, entry.model, activePrompt, [...fieldImages(config), ...images], signal, {get remaining(){return budget.remaining;},set remaining(value){budget.remaining=value;},onProgress:progress,onUsage:u=>{roleUsages.push(u);allUsages.push(u);}});
       } catch (error) {
-        if ((totalAnomaly || policyAnomaly) && !signal?.aborted) {
+        const allowRecovery = !signal?.aborted && error.code !== 'MODEL_RESPONSE_TOO_LARGE';
+        if ((totalAnomaly || policyAnomaly) && allowRecovery) {
           const keptScore = (policyAnomaly || totalAnomaly).score;
           const t = recordRoleTiming('completed', { score: keptScore });
           progress({status:'completed',score:keptScore,durationMs:t.durationMs,message:'评分核验未完成，保留异常供人工确认'});
           return retainAnomaly(error, t);
         }
-        if (!signal?.aborted && !errorRetried && responseAttempt < 2 && budget.remaining > 0 && retryableModelError(error)) {
+        if (allowRecovery && !errorRetried && responseAttempt < 2 && budget.remaining > 0 && retryableModelError(error)) {
           errorRetried = true;
           activePrompt = correctedRetryPrompt(prompt, error);
           progress({status:'retrying',message:'模型响应异常，正在进行一次有限重试',attempt:responseAttempt+2});

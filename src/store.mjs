@@ -8,11 +8,21 @@ export class Store {
     this.dir = path.resolve(dir); fs.mkdirSync(this.dir, { recursive: true });
     this.db = new DatabaseSync(path.join(this.dir, 'history.sqlite'));
     this.db.exec('CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, state TEXT NOT NULL, data TEXT NOT NULL, updated TEXT NOT NULL)');
-    this.db.exec('CREATE INDEX IF NOT EXISTS idx_records_updated ON records(updated DESC); CREATE INDEX IF NOT EXISTS idx_records_state_updated ON records(state, updated DESC)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_records_updated ON records(updated DESC); CREATE INDEX IF NOT EXISTS idx_records_state_updated ON records(state, updated DESC); CREATE INDEX IF NOT EXISTS idx_records_preset_name ON records(json_extract(data, \'$.presetName\'))');
     this.db.exec('CREATE TABLE IF NOT EXISTS store_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS submission_numbers (sequence INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL UNIQUE)');
     this.db.prepare('INSERT OR IGNORE INTO store_metadata(key,value) VALUES(?,?)').run('submissionPrefix',crypto.randomBytes(4).toString('hex').toUpperCase());
     this.submissionPrefix=this.db.prepare('SELECT value FROM store_metadata WHERE key=?').get('submissionPrefix').value;
     this.selectById = this.db.prepare('SELECT data FROM records WHERE id = ?');
+    this.selectRecordsByPreset = this.db.prepare("SELECT data FROM records WHERE json_extract(data, '$.presetName') = ? ORDER BY updated DESC");
+    this.selectCorrectionRecords = this.db.prepare(`
+      SELECT data FROM records
+      WHERE json_extract(data, '$.presetName') = ?
+        AND (
+          json_type(data, '$.originalResult') IS NOT NULL
+          OR (json_type(data, '$.correctionReason') = 'text' AND json_extract(data, '$.correctionReason') != '')
+        )
+      ORDER BY updated DESC
+    `);
     this.findSubmissionNumber = this.db.prepare('SELECT sequence FROM submission_numbers WHERE record_id=?');
     this.insertSubmissionNumber = this.db.prepare('INSERT INTO submission_numbers(record_id) VALUES(?)');
     this.upsertRecord = this.db.prepare('INSERT INTO records VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,data=excluded.data,updated=excluded.updated');
@@ -68,6 +78,14 @@ export class Store {
     }
   }
   records() { return this.db.prepare('SELECT data FROM records ORDER BY updated DESC').all().map(r => JSON.parse(r.data)); }
+  recordsByPreset(presetName) {
+    if (typeof presetName !== 'string' || !presetName) return [];
+    return this.selectRecordsByPreset.all(presetName).map(row => JSON.parse(row.data));
+  }
+  correctionRecords(presetName) {
+    if (typeof presetName !== 'string' || !presetName) return [];
+    return this.selectCorrectionRecords.all(presetName).map(row => JSON.parse(row.data));
+  }
   getById(id) {
     if (typeof id !== 'string' || !id) return null;
     const row = this.selectById.get(id);

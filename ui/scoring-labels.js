@@ -16,6 +16,44 @@ export function scoringLabelKey(label) {
   return item ? `question:${question[1]}:item:${item[1]}` : `question:${question[1]}:${suffix}`;
 }
 
+export const MAX_SCORE_ALLOCATION_ITEMS = 100;
+export const MAX_SCORE_LABEL_LENGTH = 120;
+
+export function validateScoreAllocationItems(value, maximum, step) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_SCORE_ALLOCATION_ITEMS) {
+    throw Error(`结构化分值分配格式无效（最多${MAX_SCORE_ALLOCATION_ITEMS}项）`);
+  }
+  if (!value.length) return [];
+  if (!Number.isFinite(maximum) || maximum <= 0) throw Error('请先填写有效的总分');
+  if (!Number.isFinite(step) || step <= 0) throw Error('请填写有效的得分步长');
+  const keys = new Set();
+  const items = value.map((item, index) => {
+    const label = typeof item?.label === 'string' ? item.label.trim() : '';
+    if (!label || label.length > MAX_SCORE_LABEL_LENGTH || /[\r\n]/u.test(label)) {
+      throw Error(`第${index + 1}项需填写单行名称（最多${MAX_SCORE_LABEL_LENGTH}字）`);
+    }
+    const key = scoringLabelKey(label);
+    if (keys.has(key)) throw Error(`结构化分值分配包含重复项目：${label}`);
+    keys.add(key);
+    const { maxScore } = item;
+    if (!Number.isFinite(maxScore) || maxScore <= 0) throw Error(`“${label}”的满分必须为正数`);
+    const units = maxScore / step;
+    if (Math.round(units) < 1 || Math.abs(units - Math.round(units)) >= 1e-8) {
+      throw Error(`“${label}”的满分必须符合${step}分步长`);
+    }
+    return { label, maxScore };
+  });
+  const total = items.reduce((sum, item) => sum + item.maxScore, 0);
+  if (Math.abs(total - maximum) > 1e-8) {
+    throw Error(`结构化分值分配合计为${Number(total.toFixed(8))}分，设置总分为${maximum}分`);
+  }
+  if (items.map(item => `${item.label}：${item.maxScore}分`).join('\n').length > 6000) {
+    throw Error('结构化分值分配最多6000字');
+  }
+  return items;
+}
+
 const itemKey = item => typeof item.id === 'string' && item.id ? `id:${item.id}` : scoringLabelKey(item.label);
 export function questionKey(label) {
   return scoringLabelKey(label).match(/^question:(\d+):/u)?.[1] || '';

@@ -41,7 +41,7 @@ document.querySelectorAll('#presets,#models,#workflows,#providerDialog,.runtime-
 window.addEventListener('beforeunload',e=>{if(dirty.size){e.preventDefault();e.returnValue='';}});
 const scoped = (url, id = workspace) => id === 'default' ? url : url + (url.includes('?') ? '&' : '?') + 'workspace=' + encodeURIComponent(id);
 const labels = { grading: '开始阅卷', presets: '阅卷方案', models: '模型接口', workflows: '评分设置', history: '历史记录' };
-const states = { loading:'获取图片', grading:'模型评分', review:'待确认', filled:'已填分', submitted:'已提交', paused:'已暂停', uncertain:'待核对', submitting:'提交中', 'resolved-not-submitted':'已确认未提交' };
+const states = { loading:'获取图片', grading:'模型评分', review:'待确认', filling:'正在填分', filled:'已填分', submitted:'已提交', paused:'已暂停', uncertain:'待核对', submitting:'提交中', 'resolved-not-submitted':'已确认未提交' };
 let noticeTimer;
 function notice(message, success = false) {
   clearTimeout(noticeTimer);
@@ -448,7 +448,7 @@ const handlers={
 };
 for(const [id,fn] of Object.entries(handlers)) $(id).onclick=()=>Object.hasOwn(continuations,id)?requestContinuation(id):action(fn);
 for(const [id,decision] of [['fill','fill'],['submit','submit'],['stopReview','stop']]) $(id).onclick=()=>action(async()=>{const scores=[...document.querySelectorAll('[data-score]')].map(input=>input.value.trim()===''?NaN:Number(input.value));if(decision!=='stop'&&scores.some(s=>!Number.isFinite(s)))throw Error('请填写有效分数，不能留空');const res=await api('/api/review',{decision,...(decision!=='stop'?{scores,comment:$('comment').value}:{}),recordId:state.record?.id,reason:$('correction').value,saveAsCalibrationRule:!!$('saveCorrectionRule')?.checked});if(res.calibrationNotes!==undefined&&state.record?.presetName&&config.presets[state.record.presetName]){config.presets[state.record.presetName].calibrationNotes=res.calibrationNotes;if($('presetSelect').value===state.record.presetName)enhancements.preset();}});
-for(const [id,outcome] of [['resolveYes','submitted'],['resolveNo','not-submitted']]) $(id).onclick=()=>action(async()=>{if(!confirm('请确认已在阅卷网站核对这份记录的实际提交状态。'))return;await api('/api/resolve',{id:selectedRecord.id,outcome});await renderHistory();$('historyDetail').hidden=true;});
+for(const [id,outcome] of [['resolveYes','submitted'],['resolveNo','not-submitted']]) $(id).onclick=()=>action(async()=>{const message=selectedRecord?.state==='filled'&&outcome==='not-submitted'?'请确认已在网站核实这份答卷尚未提交。确认后允许下次重新评分并填入新分数，但不会自动提交。':'请确认已在阅卷网站核对这份记录的实际提交状态。';if(!confirm(message))return;await api('/api/resolve',{id:selectedRecord.id,outcome});await renderHistory();$('historyDetail').hidden=true;$('historyDialog').close();});
 $('presetSelect').onchange=()=>{if(dirty.has('presets')&&!confirm('放弃当前方案未保存修改？')){$('presetSelect').value=config.active;return;}dirty.delete('presets');$('dirtyBadge').hidden=!dirty.size;renderPreset();};$('providerSelect').onchange=renderProvider;$('workflowSelect').onchange=renderWorkflow;
 for(const prefix of ['primary','secondary','arbitration']) $(prefix+'Provider').onchange=()=>renderCatalog(prefix);
 let choosingModelPrefix;

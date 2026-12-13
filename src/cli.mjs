@@ -12,6 +12,7 @@ import { exportHistory } from './export.mjs';
 import { validateResult } from './domain.mjs';
 import { blackRatio } from './blank.mjs';
 import { listModels } from './models.mjs';
+import { resolveRecord } from './record-resolution.mjs';
 
 const [command = 'help', ...args] = process.argv.slice(2);
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -25,7 +26,7 @@ const help = `智学网Playwright迁移版
   npm run tool -- export [输出.json]      导出历史记录
   npm run tool -- models 配置.json 供应商  刷新供应商模型目录
   npm run tool -- blank 配置.json 记录ID   用已保存图片建立空白范本
-  npm run tool -- resolve 记录ID submitted|not-submitted
+  npm run tool -- resolve 记录ID submitted|not-submitted [核对备注]
   运行时Ctrl+C暂停。请先复制config.example.json并填写配置。`;
 async function main() {
   if (command === 'help') { console.log(help); return; }
@@ -57,8 +58,8 @@ async function main() {
       if (command === 'export') { exportHistory(store.records(), args[0] || 'history.json'); console.log('历史已导出'); }
       else {
         const record = store.getById(args[0]);
-        if (!record || !['uncertain', 'submitting'].includes(record.state) || !['submitted', 'not-submitted'].includes(args[1])) throw Error('请提供状态不明记录ID和核对结果');
-        record.state = args[1] === 'submitted' ? 'submitted' : 'resolved-not-submitted'; record.manuallyResolved = true; store.save(record); console.log('人工核对结果已保存');
+        resolveRecord(record, args[1], { source: 'cli', note: args.slice(2).join(' ').trim().slice(0, 500) });
+        store.save(record); store.log('submission-resolved', { id: record.id, ...record.resolutionAudit.at(-1) }); console.log('人工核对结果已保存');
       }
     } finally { store.close(); } return;
   }

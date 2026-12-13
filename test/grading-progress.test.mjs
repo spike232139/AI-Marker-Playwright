@@ -2,6 +2,43 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {grade} from '../src/models.mjs';
+import { Runner } from '../src/runner.mjs';
+
+test('Runner 按角色合并重复请求进度，保留重试原因、次数、终态和最终得分', async () => {
+  const snapshots = [], events = [];
+  const store = {
+    records: () => [], images: async () => [],
+    save: record => snapshots.push(structuredClone(record)),
+    log(event, details) { if (event === 'model-progress') events.push(details); }
+  };
+  const platform = { ready: async () => ({ identity: 'fixture' }), images: async () => [], diagnostic: async () => {} };
+  const settings = { active: 'sample', presets: { sample: { answer: 'fixture', rubric: '评分点：2分', scoring: { maxScore: 2 } } } };
+  const modelGrade = async (_config, _settings, _images, _signal, progress) => {
+    const first = { provider: 'sample', model: 'one', role: '主评', status: 'requesting', attempt: 1, startedAt: new Date().toISOString() };
+    const retry = { ...first, status: 'retrying', attempt: 2 };
+    progress(first);
+    progress({ ...first, role: '复评' });
+    progress({ ...first, time: 'later' });
+    progress({ ...retry, message: '校验重试' });
+    progress(retry);
+    progress({ ...retry, message: '服务繁忙' });
+    progress({ ...retry, attempt: 3 });
+    progress({ ...first, role: '复评', status: 'failed', message: '接口异常' });
+    progress({ ...first, status: 'completed', score: 2, durationMs: 42 });
+    return { score: 2, studentAnswer: 'fixture', comment: 'fixture', subScores: [] };
+  };
+  const result = await new Runner(platform, store, settings, async () => 'stop', modelGrade).run();
+  assert.match(result.reason, /评分已保存/);
+  assert.deepEqual(events.map(event => [event.role, event.status, event.attempt, event.message]), [
+    ['主评', 'requesting', 1, undefined], ['复评', 'requesting', 1, undefined],
+    ['主评', 'retrying', 2, '校验重试'], ['主评', 'retrying', 2, '服务繁忙'], ['主评', 'retrying', 3, undefined],
+    ['复评', 'failed', 1, '接口异常'], ['主评', 'completed', 1, undefined]
+  ]);
+  assert.equal(snapshots.filter(record => record.state === 'grading' && record.modelProgress).length, events.length);
+  assert.deepEqual(snapshots.slice(-2).map(record => record.state), ['review', 'paused']);
+  assert.equal(snapshots.at(-1).modelProgress.主评.durationMs, 42);
+  assert.equal(snapshots.at(-1).result.score, 2);
+});
 
 test('双阅单路失败立即结束并取消另一请求；整份超时有明确记录；各角色进度可见',async t=>{
   let mode='failure';const sockets=new Set();

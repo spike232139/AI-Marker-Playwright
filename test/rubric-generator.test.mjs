@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import {generateRubric} from '../src/rubric-generator.mjs';
 import {createApp} from '../src/server.mjs';
 import {launchBrowser} from '../src/browser.mjs';
-import {promptFor,parseResult} from '../src/domain.mjs';
+import {promptFor,parseResult,scoringItemSchema} from '../src/domain.mjs';
 import {rubricSubjects,rubricRequirements,rubricPolicy,rubricScoringMethods,rubricGenerationSettings} from '../ui/rubric-prompts.js';
 
 test('九学科三梯度生成不同提示词，接口使用对应模板并校验学科',async()=>{
@@ -79,6 +79,102 @@ test('生成规则和实际模型评分遵守同一得分步长',async()=>{
   assert.throws(()=>parseResult(JSON.stringify({score:0.5,studentAnswer:'答案',comment:'部分正确',subScores:[]}),config),/步长/);
 });
 
+test('结构化小题分值必须与模型返回项目逐项匹配',async()=>{
+  const settings={providers:{demo:{}}};
+  const input={version:2,provider:'demo',model:'vision',question:'题目',answer:'答案',maxScore:4,roundStep:1,subject:'physics',strictness:'normal',scoringMethod:'points',scoreAllocation:'旧版说明',scoreAllocationItems:[{label:'第（1）问',maxScore:2},{label:'第（2）问',maxScore:2}]};
+  let prompt='';
+  const result=await generateRubric(settings,input,async(_provider,_model,value)=>{
+    prompt=value;
+    return JSON.stringify({question:'题目',answer:'答案',rubric:'',warnings:[],items:[
+      {label:'第(2)问',maxScore:2,criteria:'结果正确得2分。'},
+      {label:'第（1）问',maxScore:2,criteria:'答案正确得2分。'}
+    ]});
+  });
+  assert.match(prompt,/第（1）问：2分\n第（2）问：2分/);
+  assert.doesNotMatch(prompt,/旧版说明/);
+  assert.match(result.rubric,/^第（1）问：满分2分\n答案正确得2分。\n\n第（2）问：满分2分\n结果正确得2分。/);
+
+  await assert.rejects(generateRubric(settings,input,async()=>JSON.stringify({question:'题目',answer:'答案',rubric:'',items:[
+    {label:'第（1）问',maxScore:3,criteria:'答案正确得3分。'},
+    {label:'第（2）问',maxScore:1,criteria:'答案正确得1分。'}
+  ]})),/结构化分值分配不一致/);
+  for (const items of [undefined, [], [{label:'合并项',maxScore:4,criteria:'正确4分。'}],
+    [{label:'改名项',maxScore:2,criteria:'正确2分。'},{label:'第（2）问',maxScore:2,criteria:'正确2分。'}]]) {
+    await assert.rejects(generateRubric(settings,input,async()=>JSON.stringify({question:'题目',answer:'答案',rubric:'第一问：满分4分',items})),/结构化分值分配不一致/);
+  }
+});
+
+test('分项不合法时在调用模型前拒绝，空列表仍按旧版文字生成', async () => {
+  const settings = {providers:{demo:{}}};
+  const input = {provider:'demo',model:'vision',question:'题目',answer:'答案',maxScore:4,roundStep:1,scoreAllocation:'旧说明：第一问4分'};
+  const invalid = [
+    [null, /格式/], [Array(101).fill({label:'一',maxScore:4}), /最多100项/],
+    [[{label:' ',maxScore:4}], /名称/], [[{label:'第一问\n第二问',maxScore:4}], /单行/],
+    [[{label:'一',maxScore:0}], /正数/], [[{label:'一',maxScore:'4'}], /正数/],
+    [[{label:'第（1）问',maxScore:2},{label:'第(1)问',maxScore:2}], /重复/],
+    [[{label:'一',maxScore:1.5},{label:'二',maxScore:2.5}], /步长/],
+    [[{label:'一',maxScore:3},{label:'二',maxScore:2}], /合计为5分/]
+  ];
+  for (const [scoreAllocationItems, error] of invalid) {
+    await assert.rejects(generateRubric(settings,{...input,scoreAllocationItems},async()=>assert.fail('不应发出请求')),error);
+  }
+  const oversized = Array.from({length:60},(_,index)=>({label:`${index}${'一'.repeat(118)}`,maxScore:1}));
+  await assert.rejects(generateRubric(settings,{...input,maxScore:60,scoreAllocationItems:oversized},async()=>assert.fail('不应发出请求')),/最多6000字/);
+  await generateRubric(settings,{...input,scoreAllocationItems:[]},async(_provider,_model,prompt)=>{
+    assert.match(prompt,/旧说明：第一问4分/);
+    return JSON.stringify({question:'题目',answer:'答案',rubric:'第一问：满分4分'});
+  });
+});
+
+test('实际阅卷保留教师拆分的同一小问和顺序，但手改标准后不套用过期分项', async () => {
+  const scoreAllocationItems = [{label:'第（1）问：列式',maxScore:1.5},{label:'第（1）问：计算',maxScore:2.5}];
+  const input = {version:2,provider:'demo',model:'vision',question:'题目',answer:'答案',maxScore:4,roundStep:0.5,scoreAllocationItems};
+  const {rubric} = await generateRubric({providers:{demo:{}}},input,async()=>JSON.stringify({
+    question:'题目',answer:'答案',items:scoreAllocationItems.map(item=>({...item,criteria:'正确得满分。'}))
+  }));
+  const config = {rubric:{text:rubric},rubricGeneration:{scoreAllocationItems},scoring:{maxScore:4,roundStep:0.5}};
+  assert.deepEqual(scoringItemSchema(config).map(({label,maxScore})=>({label,maxScore})),scoreAllocationItems);
+  assert.match(promptFor(config),/固定清单共2项/);
+  config.rubric.text = '新题：满分4分';
+  assert.deepEqual(scoringItemSchema(config).map(item=>item.label),['新题']);
+});
+
+test('已填写题目和答案是权威来源，模型不一致时保留原文并提示',async()=>{
+  const result=await generateRubric({providers:{demo:{}}},{
+    provider:'demo',model:'vision',question:'教师输入的题目',answer:'教师输入的参考答案',maxScore:4
+  },async()=>JSON.stringify({
+    question:'模型改写的题目',answer:'模型改写的答案',rubric:'第一问：满分4分\n正确得4分。',warnings:[]
+  }));
+  assert.equal(result.question,'教师输入的题目');
+  assert.equal(result.answer,'教师输入的参考答案');
+  assert.match(result.warnings.join('\n'),/题目.*不同.*保留教师原文/);
+  assert.match(result.warnings.join('\n'),/参考答案.*不同.*保留教师原文/);
+});
+
+test('空白与全半角规范差异不触发来源警告，也不改变教师原文',async()=>{
+  const result=await generateRubric({providers:{demo:{}}},{
+    provider:'demo',model:'vision',question:' 题目\n文字 ',answer:'标准答案：Ａ',maxScore:4
+  },async()=>JSON.stringify({
+    question:'题目 文字',answer:'标准答案:A',rubric:'第一问：满分4分\n正确得4分。',warnings:[]
+  }));
+  assert.equal(result.question,' 题目\n文字 ');
+  assert.equal(result.answer,'标准答案：Ａ');
+  assert.deepEqual(result.warnings,[]);
+});
+
+test('图文混合与生成阻断时逐字段保护原文，数学上标变化仍提示', async () => {
+  const images = ['data:image/png;base64,QQ=='];
+  const input = {provider:'demo',model:'vision',question:{text:'求 x²',images},answer:{text:'  ',images},maxScore:4,scoreAllocationItems:[{label:'第一问',maxScore:4}]};
+  const result = await generateRubric({providers:{demo:{}}},input,async()=>JSON.stringify({
+    problem:'求 x2',solution:'识别答案',rubric:'',items:[],blockingIssues:[{location:'题干',reason:'条件不完整'}]
+  }));
+  assert.equal(result.question,'求 x²');
+  assert.equal(result.answer,'识别答案');
+  assert.equal(result.rubric,'');
+  assert.match(result.warnings.join('\n'),/题目.*保留教师原文/);
+  assert.match(result.warnings.join('\n'),/条件不完整/);
+});
+
 test('评分标准生成验证分值并拒绝缺少题目或答案', async () => {
   const settings={providers:{demo:{}}}, input={provider:'demo',model:'vision',question:'题目',answer:'答案',maxScore:4};
   await assert.rejects(generateRubric(settings,{...input,answer:''}),/参考答案/);
@@ -120,7 +216,8 @@ test('评分标准跳过模型思考过程中的示例JSON，读取最后一个�
 });
 
 test('评分标准归一化等价字段、字符串分值和省略的warnings', async () => {
-  const settings={providers:{demo:{}}}, input={provider:'demo',model:'vision',question:'题目',answer:'答案',maxScore:4};
+  const images=['data:image/png;base64,QQ=='];
+  const settings={providers:{demo:{}}}, input={provider:'demo',model:'vision',question:{images},answer:{images},maxScore:4};
   const output=JSON.stringify({
     questionText:'识别题目', referenceAnswer:'识别答案',
     scoringItems:[{name:'第一问',score:'4',rule:'正确得4分。'}]
@@ -234,7 +331,21 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   await page.locator('#rubricSubject').selectOption('physics');
   await page.locator('#rubricMaxScore').fill('4');
   assert.equal(await page.locator('#rubricRoundStep').inputValue(),'1');
+  await page.locator('#rubricLegacyAllocationDetails summary').click();
   await page.locator('#rubricScoreAllocation').fill('第一空2分，第二空2分，忽略图片原分值');
+  const allocation = [{label:'第一空',maxScore:2},{label:'第二空',maxScore:2}];
+  for (const [index, item] of allocation.entries()) {
+    await page.locator('#rubricAddAllocation').click();
+    await page.getByLabel(`第${index+1}项名称`).fill(item.label);
+    await page.getByLabel(`第${index+1}项满分`).fill(String(item.maxScore));
+    if (!index) assert.match(await page.locator('#rubricAllocationSummary').innerText(),/合计为2分/);
+  }
+  assert.match(await page.locator('#rubricAllocationSummary').innerText(),/合计 4 分/);
+  await page.locator('#rubricAddAllocation').click();
+  await page.locator('#generateRubric').click();
+  assert.match(await page.locator('#rubricGenerationStatus').innerText(),/第3项需填写/);
+  assert.equal(received,undefined);
+  await page.getByLabel('移除第3项').click();
   await page.locator('#rubricTeacherNotes').fill('单位缺失只扣一次');
   await page.locator('#rubricScoringMethod').selectOption('answers');
   await page.locator('#rubricPromptDetails summary').click();
@@ -251,22 +362,40 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   assert.equal(await page.locator('#rubricRequirements').inputValue(),'允许同义词，但必须写出单位');
   await page.locator('#generateRubric').click();
   await requestStarted.promise;
-  for(const id of ['rubricSubject','rubricScoringMethod','rubricTeacherNotes','rubricUseCustomPrompt','rubricRequirements','closeRubricGenerator'])assert.equal(await page.locator('#'+id).isDisabled(),true);
+  for(const id of ['rubricSubject','rubricScoringMethod','rubricTeacherNotes','rubricUseCustomPrompt','rubricRequirements','closeRubricGenerator','rubricAddAllocation'])assert.equal(await page.locator('#'+id).isDisabled(),true);
   reply.resolve();
   await page.locator('#rubricDraft').waitFor({state:'visible'});
   assert.equal(await page.locator('#rubricScoringMethod').isEnabled(),true);
   assert.equal(received.model,'vision');assert.equal(received.messages[0].content.filter(part=>part.type==='image_url').length,2);
   assert.match(received.messages[0].content[0].text,/不得固定为四项/);
   assert.match(received.messages[0].content[0].text,/总分：4分/);
-  assert.match(received.messages[0].content[0].text,/第一空2分，第二空2分/);
+  assert.match(received.messages[0].content[0].text,/第一空：2分\n第二空：2分/);
+  assert.doesNotMatch(received.messages[0].content[0].text,/忽略图片原分值/);
   assert.match(received.messages[0].content[0].text,/忽略题目图片、答案图片/);
   assert.match(received.messages[0].content[0].text,/允许同义词，但必须写出单位/);
   assert.match(received.messages[0].content[0].text,/学科：物理/);
   assert.match(received.messages[0].content[0].text,/不拆过程分/);
   assert.match(received.messages[0].content[0].text,/单位缺失只扣一次/);
   assert.equal(fs.readFileSync(path.join(root,'config.json'),'utf8'),before);
+  assert.equal(await page.locator('#fillRecognizedText').isChecked(),false);
   await page.locator('#applyGeneratedRubric').click();
-  assert.equal(await page.locator('#question').inputValue(),'识别题目');
+  assert.equal(await page.locator('#question').inputValue(),'');
+  assert.equal(await page.locator('#answer').inputValue(),'');
+  await page.locator('#question').fill('教师题目');
+  await page.locator('#openRubricGenerator').click();
+  await page.locator('#generateRubric').click();
+  await page.locator('#rubricDraft').waitFor({state:'visible'});
+  assert.equal(await page.locator('#generatedQuestion').inputValue(),'教师题目');
+  assert.match(await page.locator('#questionSource').innerText(),/教师原文/);
+  assert.match(await page.locator('#answerSource').innerText(),/图片识别/);
+  assert.match(await page.locator('#rubricWarnings').innerText(),/保留教师原文/);
+  await page.locator('#fillRecognizedText').check();
+  await page.locator('#generateRubric').click();
+  await page.locator('#rubricDraft').waitFor({state:'visible'});
+  assert.equal(await page.locator('#fillRecognizedText').isChecked(),false);
+  await page.locator('#fillRecognizedText').check();
+  await page.locator('#applyGeneratedRubric').click();
+  assert.equal(await page.locator('#question').inputValue(),'教师题目');
   assert.equal(await page.locator('#answer').inputValue(),'识别答案');
   assert.equal(await page.locator('#gradingStrictness').inputValue(),'strict');
   await page.locator('#savePreset').click();await page.waitForFunction(()=>document.querySelector('#dirtyBadge').hidden);
@@ -282,11 +411,17 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   assert.equal(saved.rubricGeneration.notes,'单位缺失只扣一次');
   assert.equal(saved.rubricGeneration.subject,'physics');
   assert.equal(saved.rubricGeneration.scoreAllocation,'第一空2分，第二空2分，忽略图片原分值');
+  assert.deepEqual(saved.rubricGeneration.scoreAllocationItems,allocation);
+  assert.equal(saved.question.text,'教师题目');
+  assert.equal(saved.answer.text,'识别答案');
   await page.reload();await page.locator('[data-tab=presets]').click();
   assert.equal(await page.locator('#gradingStrictness').inputValue(),'strict');
   await page.locator('#openRubricGenerator').click();
   assert.equal(await page.locator('#rubricRequirements').inputValue(),'允许同义词，但必须写出单位');
   assert.equal(await page.locator('#rubricMaxScore').inputValue(),'4');
+  assert.equal(await page.getByLabel('第1项名称').inputValue(),'第一空');
+  assert.equal(await page.getByLabel('第2项满分').inputValue(),'2');
+  assert.match(await page.locator('#rubricAllocationSummary').innerText(),/合计 4 分/);
   assert.equal(await page.locator('#rubricSubject').inputValue(),'physics');
   assert.equal(await page.locator('#rubricTeacherNotes').inputValue(),'单位缺失只扣一次');
   assert.equal(await page.locator('#rubricScoringMethod').inputValue(),'answers');

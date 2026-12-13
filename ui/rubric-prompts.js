@@ -330,7 +330,11 @@ export function rubricGenerationSettings(saved={}) {
   const legacyScienceTemplate=HUMANITIES_SUBJECTS.has(subject)?template.replace(humanitiesRubricPrompts[strictness],rubricPrompts[strictness].text):'';
   const previousTemplates=(previousTexts[strictness]||[]).map(prev=>template.replace(baseLevelText,prev));
   const legacyCustom=saved.version!==2 && typeof saved.requirements==='string' && (saved.strictness==='custom'||(saved.requirements!==template&&!previousTemplates.includes(saved.requirements)&&(!legacyScienceTemplate||saved.requirements!==legacyScienceTemplate)));
-  return {version:2,subject,taskType,strictness,scoringMethod:Object.hasOwn(rubricScoringMethods,saved.scoringMethod)?saved.scoringMethod:'auto',notes:saved.notes||'',useCustomPrompt:saved.version===2?!!saved.useCustomPrompt:legacyCustom,customRequirements:saved.customRequirements??(legacyCustom?saved.requirements:''),scoreAllocation:saved.scoreAllocation||''};
+  const scoreAllocationItems = Array.isArray(saved.scoreAllocationItems) ? saved.scoreAllocationItems.map(item => ({
+    label: typeof item?.label === 'string' ? item.label.trim() : '',
+    maxScore: Number.isFinite(item?.maxScore) ? item.maxScore : null
+  })) : [];
+  return {version:2,subject,taskType,strictness,scoringMethod:Object.hasOwn(rubricScoringMethods,saved.scoringMethod)?saved.scoringMethod:'auto',notes:saved.notes||'',useCustomPrompt:saved.version===2?!!saved.useCustomPrompt:legacyCustom,customRequirements:saved.customRequirements??(legacyCustom?saved.requirements:''),scoreAllocation:saved.scoreAllocation||'',scoreAllocationItems};
 }
 
 export function extractRubricStrictness(rubric) {

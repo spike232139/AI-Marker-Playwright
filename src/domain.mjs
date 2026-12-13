@@ -92,6 +92,13 @@ function rubricScoringItems(config) {
   const valid=items=>items.length && items.every(item=>item.maxScore>0) &&
     new Set(items.map(item=>scoringLabelKey(item.label))).size===items.length &&
     Math.abs(items.reduce((sum,item)=>sum+item.maxScore,0)-maxScore(config))<1e-8;
+  const allocation = config.rubricGeneration?.scoreAllocationItems;
+  if (Array.isArray(allocation) && allocation.length) {
+    const headings = [...fieldText(config.rubric).matchAll(/^(.+)：满分(\d+(?:\.\d+)?)分$/gmu)]
+      .map((match, index) => ({ id: `scoring-item-${index + 1}`, label: match[1], maxScore: Number(match[2]) }));
+    if (headings.length === allocation.length && valid(headings) && headings.every((item, index) =>
+      item.label === allocation[index]?.label && item.maxScore === allocation[index].maxScore)) return headings;
+  }
   // A constructed-response question may list several named criteria, each
   // carrying part of that question's maximum. Keep those criteria nested in
   // the rubric, but expose one score detail for the top-level question.
