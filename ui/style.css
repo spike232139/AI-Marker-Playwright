@@ -518,6 +518,11 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 /* ---------- 7. 开始阅卷 ---------- */
 #grading{max-width:var(--content)}
 #grading .launch-console{padding:0;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface);overflow:hidden;box-shadow:none}
+#grading.is-running .launch-checklist,#grading.is-running .launch-columns{display:none}
+#grading.is-running .launch-console{border-color:var(--brand-line)}
+#grading.is-running .launch-footer{position:sticky;top:0;z-index:5;padding-top:10px;padding-bottom:10px;background:color-mix(in srgb,var(--surface) 94%,var(--brand-soft));box-shadow:0 4px 14px rgba(32,52,42,.08)}
+#grading.is-running .launch-footer #reason{display:none}
+main:has(#grading.is-running)>#taskSummary{display:none}
 .launch-checklist{padding:18px 22px;border-bottom:1px solid var(--line);background:var(--surface)}
 .launch-checklist .section-heading{margin-bottom:10px}
 .checklist-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
@@ -802,6 +807,12 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 #historyImages img{width:auto;max-width:100%;max-height:360px;object-fit:contain;justify-self:start;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);cursor:zoom-in}
 #historyJson{max-height:300px}
 #historyDetail>.actions{margin-top:12px}
+.resolution-note-field{display:block;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2)}
+.resolution-note-field textarea{min-height:58px;margin-top:5px}
+.resolution-audit-entry{margin:7px 0;padding:8px 10px;border-left:2px solid var(--brand-line);background:var(--surface-2);font-size:11px;line-height:1.7}
+.resolution-audit-entry strong{margin-right:8px;color:var(--brand-strong)}
+.resolution-audit-entry span{color:var(--muted)}
+.resolution-audit-entry p{margin:3px 0 0;white-space:pre-wrap}
 
 /* ---------- 10. 适配与生成器 ---------- */
 .website-picker #adaptationWizard{margin:0}

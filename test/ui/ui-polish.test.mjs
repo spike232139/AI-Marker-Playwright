@@ -37,6 +37,7 @@ test('UI incremental polish: metrics chips, row badges, mobile 6-col table, cali
         expectedGradingMode: 'lenient',
         studentAnswer: '作答过程略',
         comment: '扣1分',
+        formatNote: '分项格式符合当前评分框。',
         formatWarning: '评分口径冲突：非严格口径出现严格扣分依据，请人工核对。',
         gradingIssues: [{ location: '第1问', reason: '标准未注明单位换算规则' }],
         scoringDetails: [{
@@ -202,6 +203,14 @@ test('UI incremental polish: metrics chips, row badges, mobile 6-col table, cali
 
   await page.locator('#start').click();
   await page.waitForFunction(() => document.querySelector('#phase').textContent === '请确认评分');
+  assert.equal(await page.locator('#grading').getAttribute('class').then(value => value.includes('is-running')), true);
+  assert.equal(await page.locator('#launchChecklist').isVisible(), false);
+  assert.equal(await page.locator('#taskSummary').isVisible(), false);
+  assert.equal(await page.locator('#openRubricGenerator').isDisabled(), true);
+  assert.equal(await page.locator('#presetSelect').isDisabled(), true);
+  assert.equal(await page.locator('#providerSelect').isDisabled(), true);
+  assert.equal(await page.locator('#editProvider').isDisabled(), true);
+  assert.equal(await page.locator('#adaptWebsite').isDisabled(), true);
 
   // Check #resultAlertBanner displays both formatWarning and gradingIssues
   assert.equal(await page.locator('#resultAlertBanner').isVisible(), true);
@@ -213,6 +222,8 @@ test('UI incremental polish: metrics chips, row badges, mobile 6-col table, cali
   assert.equal(await page.locator('#modelRoleProgress').isVisible(), true);
   assert.match(await page.locator('#modelRoleProgress').innerText(), /主评：已完成\(第2次\) 4分/);
   assert.equal(await page.locator('#resultDetails .deduction-badge-conflict').count(), 1);
+  assert.equal(await page.locator('#resultDetails').getByText('评分格式核对', { exact: true }).count(), 1);
+  assert.equal(await page.locator('#resultDetails').getByText('学生实际作答', { exact: true }).count(), 0);
   const scoreRowBackground = await page.locator('.score-input-row').evaluate(el => getComputedStyle(el).backgroundColor);
   assert.notEqual(scoreRowBackground, 'rgba(0, 0, 0, 0)');
   assert.match(await page.locator('#resultDetails .deduction-badge-conflict').innerText(), /-1分 · 过程简略\/跳步（跳步）/);

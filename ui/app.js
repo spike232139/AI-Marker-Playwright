@@ -13,6 +13,7 @@ let historyPage = 1;
 let workspace = 'default', workspaces = [], switching = false, pendingWorkspace = null, pendingTab = null;
 let pendingContinuation=null,savingContinuation=null;
 let attentionInitialized = false, seenAttention = new Set(), alertAudio;
+let selectedProviderDraft = '', selectedWorkflowDraft = '';
 let lastReadinessKey = '', lastEventsKey = '', lastResultAlertKey = '', historySearchTimer = null;
 const dirty=new Set();
 const dirtyRevisions=new Map();
@@ -102,6 +103,7 @@ function textField(value) { return typeof value === 'string' ? value : value?.te
 function updateField(value, text) { return value && typeof value === 'object' ? {...value,text} : text; }
 function renderSettings() {
   options($('presetSelect'), Object.keys(config.presets), config.active); options($('providerSelect'), Object.keys(config.providers)); options($('workflowSelect'), Object.keys(config.workflows), config.presets[config.active]?.workflowId);
+  selectedProviderDraft=$('providerSelect').value;selectedWorkflowDraft=$('workflowSelect').value;
   $('mode').value = config.mode || 'trial'; $('batch').value = config.batchLimit || ''; $('batchEnabled').checked=(config.batchLimit || 0)>0; $('alertPopup').checked=config.notifications?.popup !== false; $('alertSound').checked=config.notifications?.sound !== false; $('alertVolume').value=String(config.notifications?.volume ?? 0.6); updateBatchLimit();updateRuntimeControls(); options($('runPreset'),Object.keys(config.presets),config.active);
   renderPreset(); renderProvider(); renderWorkflow();
   $('platformFields').replaceChildren();
@@ -205,6 +207,7 @@ function renderModelRoleProgress(record) {
   lastRoleProgressKey = key;
 }
 function renderState() {
+  $('grading').classList.toggle('is-running', !!(state.running || state.starting || state.review));
   handleAttention(state.events);
   $('phase').textContent=state.phase; $('count').textContent=`本次已提交 ${state.count} 份`;
   const p=config.presets[config.taskScopedConfig?config.active:config.bindings?.[state.snapshot?.taskId]||config.active],w=config.workflows[p?.workflowId];
@@ -459,8 +462,10 @@ const handlers={
 };
 for(const [id,fn] of Object.entries(handlers)) $(id).onclick=()=>Object.hasOwn(continuations,id)?requestContinuation(id):action(fn,id==='pause');
 for(const [id,decision] of [['fill','fill'],['submit','submit'],['stopReview','stop']]) $(id).onclick=()=>action(async()=>{const scores=[...document.querySelectorAll('[data-score]')].map(input=>input.value.trim()===''?NaN:Number(input.value));if(decision!=='stop'&&scores.some(s=>!Number.isFinite(s)))throw Error('请填写有效分数，不能留空');const res=await api('/api/review',{decision,...(decision!=='stop'?{scores,comment:$('comment').value}:{}),recordId:state.record?.id,reason:$('correction').value,saveAsCalibrationRule:!!$('saveCorrectionRule')?.checked});if(res.calibrationNotes!==undefined&&state.record?.presetName&&config.presets[state.record.presetName]){config.presets[state.record.presetName].calibrationNotes=res.calibrationNotes;if($('presetSelect').value===state.record.presetName)enhancements.preset();}}, true);
-for(const [id,outcome] of [['resolveYes','submitted'],['resolveNo','not-submitted']]) $(id).onclick=()=>action(async()=>{const message=selectedRecord?.state==='filled'&&outcome==='not-submitted'?'请确认已在网站核实这份答卷尚未提交。确认后允许下次重新评分并填入新分数，但不会自动提交。':'请确认已在阅卷网站核对这份记录的实际提交状态。';if(!confirm(message))return;await api('/api/resolve',{id:selectedRecord.id,outcome});await renderHistory();$('historyDetail').hidden=true;$('historyDialog').close();});
-$('presetSelect').onchange=()=>{if(dirty.has('presets')&&!confirm('放弃当前方案未保存修改？')){$('presetSelect').value=config.active;return;}dirty.delete('presets');$('dirtyBadge').hidden=!dirty.size;renderPreset();};$('providerSelect').onchange=renderProvider;$('workflowSelect').onchange=renderWorkflow;
+for(const [id,outcome] of [['resolveYes','submitted'],['resolveNo','not-submitted']]) $(id).onclick=()=>action(async()=>{const message=selectedRecord?.state==='filled'&&outcome==='not-submitted'?'请确认已在网站核实这份答卷尚未提交。确认后允许下次重新评分并填入新分数，但不会自动提交。':'请确认已在阅卷网站核对这份记录的实际提交状态。';if(!confirm(message))return;const note=$('resolutionNote')?.value.trim().slice(0,500)||'';await api('/api/resolve',{id:selectedRecord.id,outcome,note});await renderHistory();$('historyDetail').hidden=true;$('historyDialog').close();});
+$('presetSelect').onchange=()=>{if(dirty.has('presets')&&!confirm('放弃当前方案未保存修改？')){$('presetSelect').value=config.active;return;}dirty.delete('presets');$('dirtyBadge').hidden=!dirty.size;renderPreset();};
+$('providerSelect').onchange=()=>{if(dirty.has('models')&&!confirm('模型接口页面有未保存修改，切换将放弃这些修改。是否继续？')){$('providerSelect').value=selectedProviderDraft;return;}dirty.delete('models');$('dirtyBadge').hidden=!dirty.size;selectedProviderDraft=$('providerSelect').value;renderProvider();};
+$('workflowSelect').onchange=()=>{if(dirty.has('workflows')&&!confirm('评分设置页面有未保存修改，切换将放弃这些修改。是否继续？')){$('workflowSelect').value=selectedWorkflowDraft;return;}dirty.delete('workflows');$('dirtyBadge').hidden=!dirty.size;selectedWorkflowDraft=$('workflowSelect').value;renderWorkflow();};
 for(const prefix of ['primary','secondary','arbitration']) $(prefix+'Provider').onchange=()=>renderCatalog(prefix);
 let choosingModelPrefix;
 function showModelChoices(){
@@ -537,9 +542,27 @@ async function saveRuntime(showNotice){
 }
 function updateRuntimeControls(){
   const locked=!!(state?.running||state?.starting);
+  const lockMessage='当前任务正在阅卷或等待确认评分，请先暂停阅卷后再修改配置';
+  const setRunLock=(element)=>{
+    if(!element)return;
+    if(locked){
+      if(!element.dataset.runDisabledOriginal)element.dataset.runDisabledOriginal=String(element.disabled);
+      element.disabled=true;element.title=lockMessage;
+    }else if(element.dataset.runDisabledOriginal){
+      element.disabled=element.dataset.runDisabledOriginal==='true';delete element.dataset.runDisabledOriginal;
+      if(element.title===lockMessage)element.removeAttribute('title');
+    }
+  };
   for(const radio of document.querySelectorAll('[name="runMode"]')){radio.checked=radio.value===$('mode').value;radio.disabled=locked;}
   $('batchEnabled').disabled=locked;$('mode').disabled=locked;$('batch').disabled=locked||!$('batchEnabled').checked;
   $('runtimeSaved').textContent=dirty.has('grading')?'开始时保存':'已保存';
+  for(const id of ['openRubricGenerator','gradingStrictness','presetSelect','presetWorkflow','providerSelect','workflowSelect','editProvider','viewProviderModels','adaptWebsite','adaptGroup','adaptAddCustom','adaptSave','adaptInspect','adaptTemplate','adaptDelete','adaptRecord','adaptRefresh','adaptVerify','adaptFill','adaptCandidate','savePlatform']){
+    setRunLock($(id));
+  }
+  for(const element of document.querySelectorAll('#presets input,#presets textarea,#presets select,#workflows input,#workflows select,#models input,#models select,#websiteCard input,#websiteCard select')) setRunLock(element);
+  for(const element of document.querySelectorAll('[data-global-target]')){
+    setRunLock(element);
+  }
 }
 function updateBatchLimit(){const enabled=$('batchEnabled').checked;$('batchField').hidden=!enabled;$('batch').disabled=!enabled;$('batch').placeholder='输入份数';$('quantitySummary').textContent=enabled?'达到设定份数后自动停止。':'不限份数，阅卷结束后自动停止。';if(!enabled)$('batch').value='';}
 $('batchEnabled').addEventListener('change',updateBatchLimit);

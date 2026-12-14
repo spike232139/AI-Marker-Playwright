@@ -97,6 +97,7 @@ export function buildLayout() {
   historyDialog.innerHTML='<div class="history-dialog-heading"><h2 id="historyDialogTitle">评阅详情</h2><div class="history-dialog-actions"><button id="historyRecordPrev" type="button" class="small" title="上一份记录 (←)">← 上一份</button><button id="historyRecordNext" type="button" class="small" title="下一份记录 (→)">下一份 →</button><button id="closeHistory" aria-label="关闭评阅详情">×</button></div></div>';
   document.body.append(historyDialog);$('historyDetail').querySelector('h2').remove();historyDialog.append($('historyDetail'));
   $('historyImages').before($('historyReadable'));$('historyImages').before(Object.assign(document.createElement('h3'),{textContent:'题目 / 答卷图片',className:'review-images-title'}));
+  $('historyDetail').querySelector('.actions').insertAdjacentHTML('beforebegin','<label id="resolutionNoteField" class="resolution-note-field">核实备注（可选）<textarea id="resolutionNote" rows="2" maxlength="500" placeholder="例如：已在教师端回评列表确认，平台显示提交成功"></textarea></label>');
   $('historyReadable').insertAdjacentHTML('beforebegin','<section id="historySummary" class="history-summary" aria-label="记录摘要"><div><span>任务</span><strong id="historySummaryTask">—</strong></div><div><span>方案</span><strong id="historySummaryPreset">—</strong></div><div><span>最终得分</span><strong id="historySummaryScore" class="history-summary-score">—</strong></div><div><span>提交状态</span><strong id="historySummaryState">—</strong></div><div><span>时间</span><strong id="historySummaryTime">—</strong></div><div><span>耗时</span><strong id="historySummaryDuration">—</strong></div><div><span>模式</span><strong id="historySummaryMode">—</strong></div></section>');
   $('closeHistory').onclick=()=>historyDialog.close();
   historyDialog.addEventListener('click',event=>{if(event.target===historyDialog){const rect=historyDialog.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)historyDialog.close();}});
@@ -501,7 +502,7 @@ export function createEnhancements({getConfig,save,action,markDirty,renderPreset
     if($('historySummaryTask'))$('historySummaryTask').textContent=$('workspaceCards')?.querySelector('.workspace-card.active .workspace-card-name')?.textContent?.trim() || getConfig()?.workspaceName || $('workspaceSelect')?.selectedOptions?.[0]?.textContent?.split(' · ')[0] || '当前任务';
     if($('historySummaryPreset'))$('historySummaryPreset').textContent=record.presetName || '未记录';
     if($('historySummaryScore'))$('historySummaryScore').textContent=Number.isFinite(record.result?.score)?`${record.result.score} 分`:'—';
-    if($('historySummaryState'))$('historySummaryState').textContent=(states[record.state] || record.state || '未记录')+(record.receipt?.confirmed?' · 回执已确认':'');
+    if($('historySummaryState'))$('historySummaryState').textContent=(states[record.state] || record.state || '未记录')+(record.resolutionAudit?.length?' · 人工核实':record.receipt?.confirmed?' · 回执已确认':'');
     if($('historySummaryTime'))$('historySummaryTime').textContent=record.time?new Date(record.time).toLocaleString('zh-CN'):'未记录';
     if($('historySummaryDuration')){
       const ms = record.timing?.activeDurationMs ?? record.timing?.totalDurationMs ?? record.result?.timing?.gradingDurationMs;

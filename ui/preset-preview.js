@@ -28,8 +28,19 @@ export function renderPresetPreview(target,text){
 }
 
 export function setupPresetPreviews(){
-  const refresh=()=>{for(const field of ['question','answer','rubric'])renderPresetPreview(document.getElementById(field+'Preview'),document.getElementById(field).value);};
-  for(const field of ['question','answer','rubric']){
+  const fields=['question','answer','rubric'];
+  const timers=new Map();
+  const lastValues=new Map();
+  const refreshField=field=>{
+    const input=document.getElementById(field),target=document.getElementById(field+'Preview');
+    if(!input||!target)return;
+    const text=input.value;
+    if(lastValues.get(field)===text)return;
+    lastValues.set(field,text);renderPresetPreview(target,text);
+  };
+  const scheduleField=field=>{clearTimeout(timers.get(field));timers.set(field,setTimeout(()=>{timers.delete(field);refreshField(field);},80));};
+  const refresh=()=>{for(const field of fields){clearTimeout(timers.get(field));timers.delete(field);refreshField(field);}};
+  for(const field of fields){
     const input=document.getElementById(field),label=input.closest('label'),media=document.getElementById(field+'ReferenceImages').closest('.field-media');
     const editor=document.createElement('section');editor.className='preset-editor wide';
     const left=document.createElement('div');left.className='preset-editor-source';
@@ -37,7 +48,7 @@ export function setupPresetPreviews(){
     const preview=document.createElement('div');preview.id=field+'Preview';preview.className='preset-text-preview';right.append(preview);
     media.classList.add('preset-editor-media');
     label.before(editor);left.append(label);editor.append(left,right,media);
-    input.addEventListener('input',refresh);
+    input.addEventListener('input',()=>scheduleField(field));
   }
   document.addEventListener('preset-preview-refresh',refresh);refresh();
 }
