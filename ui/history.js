@@ -208,6 +208,7 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
     const canResolveSubmission = ['filling', 'uncertain', 'submitting', 'filled'].includes(record.state);
     $('resolveYes').hidden = !canResolveSubmission;
     $('resolveNo').hidden = !canResolveSubmission;
+    if ($('resolutionNoteField')) { $('resolutionNoteField').hidden = !canResolveSubmission; $('resolutionNote').value = ''; }
     $('resolveYes').textContent = record.state === 'filled' ? '我已核实：此前已提交' : '我已去网站核实：确实提交成功了';
     $('resolveNo').textContent = record.state === 'filled' ? '我已核实：尚未提交（允许重跑）' : '我已去网站核实：还没提交';
     $('historyDialogTitle').textContent = wasArbitrated(record) ? '评阅详情 · 已仲裁' : '评阅详情';

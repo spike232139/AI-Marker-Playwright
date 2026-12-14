@@ -228,6 +228,18 @@ function historyOverview(container,record) {
   if (timingSummary) historySection(container,'评阅耗时',timingSummary);
   historySection(container,'模型用量',formatUsage(result.totalUsage || result.usage));
   if(record.correctionReason)historySection(container,'人工改分原因',record.correctionReason);
+  if(Array.isArray(record.resolutionAudit)&&record.resolutionAudit.length){
+    const section=node('section');section.className='review-section resolution-audit';section.append(node('h3','人工核实审计'));
+    for(const audit of [...record.resolutionAudit].reverse()){
+      const entry=node('div');entry.className='resolution-audit-entry';
+      const outcome=audit.outcome==='submitted'?'确认已提交':'确认未提交';
+      const when=audit.at?new Date(audit.at).toLocaleString('zh-CN'):'时间未记录';
+      entry.append(node('strong',outcome),node('span',`${when} · ${audit.source==='web'?'网页':'其他来源'}`));
+      if(audit.note)entry.append(node('p',audit.note));
+      section.append(entry);
+    }
+    container.append(section);
+  }
   const audit=node('details');audit.className='review-audit';audit.append(node('summary','展开查看每小问得分对照、字迹检查与提交回执'));
   const body=node('div');renderResultDetails(body,record,false);audit.append(body);container.append(audit);
 }
@@ -253,7 +265,6 @@ function readingDetails(container, result) {
     paragraph(container,'口径与自洽核验',`本路单次耗时较长（${formatDurationMs(result.policyVerification.skippedSlowRetryMs)}），已跳过同模型原地二次重跑，直接交由双评比对/仲裁决断。`);
   }
   paragraph(container, '书写识别检查', result?.recognitionWarning || ((result?.recognition?.status === 'clear' || result?.recognitionWarning === '') && result.recognition?.coverageChecked ? 'AI 已看完全部答题区域，字迹清晰，没有影响打分的疑问。' : '此结果未记录完整的书写识别检查。'));
-  paragraph(container, '学生实际作答', result?.studentAnswer);
   for (const note of Array.isArray(result?.recognition?.notes) ? result.recognition.notes : []) if (typeof note === 'string') paragraph(container, '涂改及位置说明', note);
   for (const issue of Array.isArray(result?.recognition?.issues) ? result.recognition.issues : []) if (issue && typeof issue === 'object') paragraph(container, `${issue.affectsScore === false && issue.impactReason ? '书写说明（模型判定不影响评分）' : '识别疑点'} · ${issue.location || '位置未说明'}`, `可见内容：${issue.observed || '未说明'}；说明：${issue.reason || '未说明'}${issue.impactReason ? '；评分影响：' + issue.impactReason : ''}`);
 }
@@ -264,7 +275,6 @@ export function renderResultDetails(container, record, history = false) {
   if(history) { historyOverview(container,record); return; }
   if(record.submissionCode) paragraph(container,'答卷编号',record.submissionCode);
   paragraph(container,'模型总分 → 最终分数',`${value(result.rawScore ?? record.originalResult?.score ?? result.score)} → ${value(result.score)}`);
-  paragraph(container,'评分格式核对',result.formatNote);
   paragraph(container,'评阅耗时',formatRecordTiming(record));
   paragraph(container,'模型用量',formatUsage(result.totalUsage || result.usage));
   readingDetails(container, result);
