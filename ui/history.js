@@ -11,6 +11,7 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
   let quickFilter = '';
   let currentItems = [];
   let currentIndex = -1;
+  let renderRequest = 0;
 
   function syncNavButtons() {
     const prev = $('historyRecordPrev'), next = $('historyRecordNext');
@@ -26,11 +27,13 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
   }
 
   async function renderHistory() {
+    const requestId = ++renderRequest;
     const pageSize = Number($('historyPageSize').value) || 50;
     const params = new URLSearchParams({page: String(getPage()), pageSize: String(pageSize)});
     const stateFilter = $('historyFilter').value;
     const search = $('historySearch').value.trim();
-    const arbitrated = $('arbitrationFilter').value === 'arbitration' || quickFilter === 'arbitrated';
+    if (quickFilter === 'arbitrated' && $('arbitrationFilter').value !== 'arbitration') quickFilter = '';
+    const arbitrated = $('arbitrationFilter').value === 'arbitration';
     if (stateFilter) params.set('state', stateFilter);
     if (search) params.set('search', search);
     if (arbitrated) params.set('arbitrated', '1');
@@ -42,10 +45,12 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
       api('/api/history?' + params),
       api('/api/metrics').catch(() => null)
     ]);
+    if (requestId !== renderRequest) return;
     currentItems = result.items || [];
     setPage(Math.min(result.page, result.totalPages));
     $('historyEmpty').hidden = !!result.total;
-    $('historyEmpty').textContent = result.total ? '当前筛选没有匹配记录' : '还没有阅卷记录';
+    const hasFilters = Boolean(stateFilter || search || arbitrated || quickFilter);
+    $('historyEmpty').textContent = hasFilters ? '当前筛选没有匹配记录' : '还没有阅卷记录';
     $('historyCount').textContent = `共 ${result.total} 条`;
     const metricsEl = $('historyMetrics');
     if (metricsEl) {
@@ -75,9 +80,7 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
             el.title = active ? '点击取消此快捷筛选' : '点击按此指标筛选记录';
             el.onclick = () => {
               quickFilter = quickFilter === chip.filter ? '' : chip.filter;
-              if (chip.filter === 'arbitrated' && $('arbitrationFilter')) {
-                $('arbitrationFilter').value = quickFilter === 'arbitrated' ? 'arbitration' : '';
-              }
+              if (chip.filter === 'arbitrated' && $('arbitrationFilter')) $('arbitrationFilter').value = quickFilter === 'arbitrated' ? 'arbitration' : '';
               setPage(1);
               renderHistory();
             };

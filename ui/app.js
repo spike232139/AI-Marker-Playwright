@@ -8,6 +8,7 @@ import {activeGradingMode,rubricPrompts,resolvePresetStrictness} from './rubric-
 buildLayout();buildAdaptationUI();
 const $ = id => document.getElementById(id);
 let config, state, selectedRecord, displayedRecord, currentTab = 'grading', busy = false;
+let pendingAction = null;
 let historyPage = 1;
 let workspace = 'default', workspaces = [], switching = false, pendingWorkspace = null, pendingTab = null;
 let pendingContinuation=null,savingContinuation=null;
@@ -43,6 +44,7 @@ const scoped = (url, id = workspace) => id === 'default' ? url : url + (url.incl
 const labels = { grading: '开始阅卷', presets: '阅卷方案', models: '模型接口', workflows: '评分设置', history: '历史记录' };
 const states = { loading:'获取图片', grading:'模型评分', review:'待确认', filling:'正在填分', filled:'已填分', submitted:'已提交', paused:'已暂停', uncertain:'待核对', submitting:'提交中', 'resolved-not-submitted':'已确认未提交' };
 let noticeTimer;
+let disconnectedNotice = false;
 function notice(message, success = false) {
   clearTimeout(noticeTimer);
   const element = $('notice');
@@ -55,8 +57,8 @@ function notice(message, success = false) {
   }
 }
 async function api(url, data, id = workspace) { const response = await fetch(url === '/api/workspaces' ? url : scoped(url,id), data === undefined ? {} : { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data) }); const value = await response.json(); if (!response.ok) throw Error(value.error || '请求失败'); return value; }
-async function action(fn) {
-  if (busy) return;
+async function action(fn, queue = false) {
+  if (busy) { if (queue) pendingAction = fn; return; }
   busy = true;
   try {
     await fn();
@@ -88,6 +90,11 @@ async function drainPendingActions() {
     pendingTab = null;
     return action(() => showTab(next));
   }
+  if (pendingAction) {
+    const next = pendingAction;
+    pendingAction = null;
+    return action(next);
+  }
   await poll();
 }
 function options(element, values, selected) { const target=values.includes(selected)?selected:values.includes(element.value)?element.value:values[0];if(element.options.length===values.length && [...element.options].map(o=>o.value).join('\u0000')===values.join('\u0000')){if(element.value!==target&&document.activeElement!==element)element.value=target;return;} element.replaceChildren(...values.map(value => { const option = document.createElement('option'); option.value = value; option.textContent = value; return option; })); if(target!==undefined)element.value=target; }
@@ -103,8 +110,8 @@ function renderSettings() {
   $('verified').checked = !!config.platform?.verified;adaptationUI.render();
 }
 function renderPreset() { const p = config.presets[$('presetSelect').value]; $('gradingStrictness').value=resolvePresetStrictness(p); for (const name of ['question','answer','rubric']) $(name).value = textField(p[name]); options($('presetWorkflow'),Object.keys(config.workflows),p.workflowId);$('workflowSelect').value=p.workflowId; $('maxScore').value = p.scoring?.maxScore || 0; $('roundStep').value = p.scoring?.roundStep || 1; $('roundMethod').value = p.scoring?.roundMethod || 'round'; renderUnits(p.scoring?.units || []);enhancements.preset();document.dispatchEvent(new Event('preset-preview-refresh'));document.dispatchEvent(new Event('preset-strictness-sync')); }
-function renderUnits(units) { $('unitRows').replaceChildren(); for (const unit of units) addUnit(unit); }
-function addUnit(unit = {label:'',maxScore:1}) { const row = document.createElement('div'); row.className = 'unit-row'; for (const [key,title] of [['label','分项名称'],['maxScore','分项满分'],['roundStep','步长']]) { const label = document.createElement('label'); label.textContent = title; const input = document.createElement('input'); input.dataset.unit = key; input.value = unit[key] ?? (key==='roundStep'?1:''); if (key !== 'label') { input.type = 'number'; input.min = '0.5'; input.step = '0.5'; } label.append(input); row.append(label); } const remove = document.createElement('button'); remove.textContent = '删除'; remove.onclick = () => {row.remove();markDirty('presets');}; row.append(remove); $('unitRows').append(row); }
+function renderUnits(units) { $('unitRows').replaceChildren(); for (const unit of units) addUnit(unit); updateUnitTotal?.(); }
+function addUnit(unit = {label:'',maxScore:1}) { const row = document.createElement('div'); row.className = 'unit-row'; const unitStep = Number(unit.roundStep || $('roundStep')?.value || 1) || 1; for (const [key,title] of [['label','分项名称'],['maxScore','分项满分'],['roundStep','步长']]) { const label = document.createElement('label'); label.textContent = title; const input = document.createElement('input'); input.dataset.unit = key; input.value = unit[key] ?? (key==='roundStep'?unitStep:''); if (key !== 'label') { input.type = 'number'; input.min = key === 'maxScore' ? '0' : '0.01'; input.step = key === 'maxScore' ? String(unitStep) : '0.01'; } label.append(input); row.append(label); } const remove = document.createElement('button'); remove.textContent = '删除'; remove.onclick = () => {row.remove();markDirty('presets');updateUnitTotal();}; row.append(remove); $('unitRows').append(row); }
 function renderProvider() { const p = config.providers[$('providerSelect').value] || {}; for (const key of ['protocol','endpoint','apiKey','apiKeyEnv','modelsEndpoint']) $(key).value = p[key] || (key === 'protocol' ? 'chat' : ''); $('modelCatalog').textContent = (p.models || []).length ? `已获取 ${p.models.length} 个模型：${p.models.slice(0,8).join('、')}` : '尚未获取模型目录';enhancements.provider(); }
 function renderWorkflow() {
   const w=config.workflows[$('workflowSelect').value] || {};
@@ -134,7 +141,7 @@ async function save(message, section=currentTab) {
   setSaveStatus(section, dirty.has(section) ? '仍有新修改待保存' : saveSections[section]?.savedMessage);
   notice(dirty.has(section) ? '上一次修改已保存，仍有新修改待保存' : message, true);
 }
-async function newName(title, group, create) { $('nameTitle').textContent = title; $('newName').value = ''; $('nameDialog').showModal(); const outcome = await new Promise(resolve => $('nameDialog').addEventListener('close',()=>resolve($('nameDialog').returnValue),{once:true})); if(outcome !== 'ok') return; const name = $('newName').value.trim(); if(!name || ['__proto__','constructor','prototype'].includes(name) || Object.hasOwn(config[group],name)) throw Error('名称不能为空或重复'); config[group][name] = create(); await save('已创建',group==='providers'?'models':group==='workflows'?'workflows':currentTab); renderSettings(); const select = {presets:'presetSelect',providers:'providerSelect',workflows:'workflowSelect'}[group]; $(select).value = name; ({presets:renderPreset,providers:renderProvider,workflows:renderWorkflow}[group])(); }
+async function newName(title, group, create) { $('nameTitle').textContent = title; $('newName').value = ''; $('nameDialog').returnValue = ''; $('nameDialog').showModal(); const outcome = await new Promise(resolve => $('nameDialog').addEventListener('close',()=>resolve($('nameDialog').returnValue),{once:true})); if(outcome !== 'ok') return; const name = $('newName').value.trim(); if(!name || ['__proto__','constructor','prototype'].includes(name) || Object.hasOwn(config[group],name)) throw Error('名称不能为空或重复'); config[group][name] = create(); await save('已创建',group==='providers'?'models':group==='workflows'?'workflows':currentTab); renderSettings(); const select = {presets:'presetSelect',providers:'providerSelect',workflows:'workflowSelect'}[group]; $(select).value = name; ({presets:renderPreset,providers:renderProvider,workflows:renderWorkflow}[group])(); }
 function renderImages(target, record) { target.replaceChildren(); if (!record?.imageFiles?.length) { const el = document.createElement('div'); el.className='empty'; el.textContent='暂无存档图片'; target.append(el); return; } record.imageFiles.forEach((_,index) => { const img=document.createElement('img'); img.src=scoped(`/api/image?id=${encodeURIComponent(record.id)}&index=${index}`); img.alt=`答卷图片 ${index+1}`; target.append(img); }); }
 const historyUI = createHistoryUI({$: id => $(id), api, states, getPage: () => historyPage, setPage: value => { historyPage = value; }, setSelectedRecord: value => { selectedRecord = value; }, renderImages});
 const {renderHistory, showRecord} = historyUI;
@@ -142,6 +149,7 @@ function playAttentionSound() {
   if ($('alertSound')?.checked === false) return;
   try {
     alertAudio ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (alertAudio.state === 'suspended') alertAudio.resume().catch(() => {});
     const now=alertAudio.currentTime, gain=alertAudio.createGain(), oscillator=alertAudio.createOscillator();
     gain.gain.setValueAtTime(0.0001,now);gain.gain.exponentialRampToValueAtTime(Math.max(0.02,Number($('alertVolume')?.value||0.6)*0.12),now+0.02);gain.gain.exponentialRampToValueAtTime(0.0001,now+0.55);
     oscillator.frequency.setValueAtTime(880,now);oscillator.frequency.setValueAtTime(660,now+0.18);oscillator.connect(gain);gain.connect(alertAudio.destination);oscillator.start(now);oscillator.stop(now+0.6);
@@ -327,7 +335,7 @@ function renderState() {
   const canSubmit=!!((builtinSubmit || config?.platform?.verified || (config?.platform?.manualSubmissionTest && config.mode === 'trial' && Number.isInteger(config.batchLimit) && config.batchLimit >= 0 && r?.snapshot?.networkTopic)) && r?.snapshot?.strongIdentity && (builtinSubmit || config?.platform?.submitResponseUrlPattern));
   for(const id of ['fill','stopReview']) $(id).disabled=!state.review;
   const manualWebsiteFill=r?.snapshot?.submissionOnFill || r?.snapshot?.units?.some(u=>u.type==='click');
-  if(manualWebsiteFill){$('fill').disabled=true;$('fill').title='此网站给分可能直接提交，请在网站人工确认';}
+  if(manualWebsiteFill){$('fill').disabled=true;$('fill').title='此网站给分可能直接提交，请在网站人工确认';}else $('fill').removeAttribute('title');
   $('submit').disabled=!state.review || !canSubmit;
   $('submitHint').textContent=canSubmit ? (config.platform.manualSubmissionTest && !config.platform.verified ? `人工确认提交测试：每份由你点确认提交并核对结果，${config.batchLimit ? `批满设定的 ${config.batchLimit} 份后自动停下。` : `未限制份数，可随时暂停。`}` : '点击“确认提交”后会自动在网页提交分数，确认成功后自动批下一份。') : '当前网站尚未开启自动提交：可点“只填入网页（不提交）”，把分数填进打分框后去阅卷网页手动提交。';
   for(const input of document.querySelectorAll('[data-score],.score-quick-btn')) input.disabled=!state.review;
@@ -367,9 +375,9 @@ function showTaskPage() {
   $('title').textContent=labels[currentTab];$('eyebrow').textContent=`工作台 / ${labels[currentTab]}`;
 }
 async function switchWorkspace(id) {
-  if(id===workspace){showTaskPage();return;}
+  if(id===workspace){showTaskPage();return true;}
   const taskDirty=[...dirty].some(section=>section!=='models');
-  if(taskDirty&&!confirm('当前任务有未保存修改，切换将放弃这些任务修改。是否继续？')){$('workspaceSelect').value=workspace;return;}
+  if(taskDirty&&!confirm('当前任务有未保存修改，切换将放弃这些任务修改。是否继续？')){$('workspaceSelect').value=workspace;return false;}
   const providerDraft=dirty.has('models') ? {
     providers:structuredClone(config.providers),selected:$('providerSelect').value,
     fields:Object.fromEntries(['protocol','endpoint','apiKey','apiKeyEnv','modelsEndpoint'].map(key=>[key,$(key).value]))
@@ -379,6 +387,8 @@ async function switchWorkspace(id) {
   $('dirtyBadge').hidden=!dirty.size;switching=true;workspace=id;pageCheckError='';showTaskPage();
   displayedRecord=null;selectedRecord=null;$('historyDetail').hidden=true;$('historyDialog').close();
   $('resultPanel').hidden=true;$('resultEmpty').hidden=false;$('answerImages').replaceChildren();$('notice').hidden=true;
+  attentionInitialized=false;seenAttention.clear();lastEventsKey='';lastReadinessKey='';lastResultAlertKey='';
+  historyPage=1;for(const id of ['historySearch','historyFilter','arbitrationFilter'])if($(id))$(id).value='';
   try {
     config=await api('/api/settings');
     if(providerDraft)config.providers=providerDraft.providers;
@@ -388,8 +398,9 @@ async function switchWorkspace(id) {
     if(currentTab==='history')await renderHistory();
   } finally {switching=false;}
   await poll();
+  return true;
 }
-async function poll() { if(switching)return;const id=workspace;try { const next=await api('/api/state');if(id!==workspace || switching)return;state=next;renderState();adaptationUI.poll(state);await refreshWorkspaces(); } catch(e) { $('phase').textContent='连接已断开'; notice('控制台连接已断开，请重新启动可视化程序。'); } }
+async function poll() { if(switching)return;const id=workspace;try { const next=await api('/api/state');if(id!==workspace || switching)return;state=next;disconnectedNotice=false;renderState();adaptationUI.poll(state);await refreshWorkspaces(); } catch(e) { $('phase').textContent='连接已断开';if(!disconnectedNotice){disconnectedNotice=true;notice('控制台连接已断开，请重新启动可视化程序。');} } }
 $('addProviderTemplate').onclick=()=>{if(!busy)$('providerTemplateDialog').showModal();};
 $('closeProviderTemplate').onclick=()=>$('providerTemplateDialog').close();
 document.querySelectorAll('[data-provider-template]').forEach(button=>button.onclick=()=>action(async()=>{
@@ -446,8 +457,8 @@ const handlers={
     } finally {button.disabled=false;if(!button.textContent.startsWith('已保存 '))button.textContent=label;}
   }
 };
-for(const [id,fn] of Object.entries(handlers)) $(id).onclick=()=>Object.hasOwn(continuations,id)?requestContinuation(id):action(fn);
-for(const [id,decision] of [['fill','fill'],['submit','submit'],['stopReview','stop']]) $(id).onclick=()=>action(async()=>{const scores=[...document.querySelectorAll('[data-score]')].map(input=>input.value.trim()===''?NaN:Number(input.value));if(decision!=='stop'&&scores.some(s=>!Number.isFinite(s)))throw Error('请填写有效分数，不能留空');const res=await api('/api/review',{decision,...(decision!=='stop'?{scores,comment:$('comment').value}:{}),recordId:state.record?.id,reason:$('correction').value,saveAsCalibrationRule:!!$('saveCorrectionRule')?.checked});if(res.calibrationNotes!==undefined&&state.record?.presetName&&config.presets[state.record.presetName]){config.presets[state.record.presetName].calibrationNotes=res.calibrationNotes;if($('presetSelect').value===state.record.presetName)enhancements.preset();}});
+for(const [id,fn] of Object.entries(handlers)) $(id).onclick=()=>Object.hasOwn(continuations,id)?requestContinuation(id):action(fn,id==='pause');
+for(const [id,decision] of [['fill','fill'],['submit','submit'],['stopReview','stop']]) $(id).onclick=()=>action(async()=>{const scores=[...document.querySelectorAll('[data-score]')].map(input=>input.value.trim()===''?NaN:Number(input.value));if(decision!=='stop'&&scores.some(s=>!Number.isFinite(s)))throw Error('请填写有效分数，不能留空');const res=await api('/api/review',{decision,...(decision!=='stop'?{scores,comment:$('comment').value}:{}),recordId:state.record?.id,reason:$('correction').value,saveAsCalibrationRule:!!$('saveCorrectionRule')?.checked});if(res.calibrationNotes!==undefined&&state.record?.presetName&&config.presets[state.record.presetName]){config.presets[state.record.presetName].calibrationNotes=res.calibrationNotes;if($('presetSelect').value===state.record.presetName)enhancements.preset();}}, true);
 for(const [id,outcome] of [['resolveYes','submitted'],['resolveNo','not-submitted']]) $(id).onclick=()=>action(async()=>{const message=selectedRecord?.state==='filled'&&outcome==='not-submitted'?'请确认已在网站核实这份答卷尚未提交。确认后允许下次重新评分并填入新分数，但不会自动提交。':'请确认已在阅卷网站核对这份记录的实际提交状态。';if(!confirm(message))return;await api('/api/resolve',{id:selectedRecord.id,outcome});await renderHistory();$('historyDetail').hidden=true;$('historyDialog').close();});
 $('presetSelect').onchange=()=>{if(dirty.has('presets')&&!confirm('放弃当前方案未保存修改？')){$('presetSelect').value=config.active;return;}dirty.delete('presets');$('dirtyBadge').hidden=!dirty.size;renderPreset();};$('providerSelect').onchange=renderProvider;$('workflowSelect').onchange=renderWorkflow;
 for(const prefix of ['primary','secondary','arbitration']) $(prefix+'Provider').onchange=()=>renderCatalog(prefix);
@@ -467,10 +478,10 @@ for(const prefix of ['primary','secondary','arbitration']) $(prefix+'ChooseModel
 $('workflowModelSearch').oninput=showModelChoices;
 $('closeWorkflowModels').onclick=()=>$('workflowModelDialog').close();
 
-$('importFile').onchange=()=>action(async()=>{const file=$('importFile').files[0];if(!file)return;if(!confirm('导入将替换当前配置，是否继续？'))return;await api('/api/import',JSON.parse(await file.text()));config=await api('/api/settings');renderSettings();notice('导入成功，请核对方案及模型后开始',true);$('importFile').value='';});
+$('importFile').onchange=()=>action(async()=>{const file=$('importFile').files[0];if(!file)return;try{if(!confirm('导入将替换当前配置，是否继续？'))return;await api('/api/import',JSON.parse(await file.text()));config=await api('/api/settings');renderSettings();dirty.delete('presets');dirty.delete('workflows');$('dirtyBadge').hidden=!dirty.size;notice('导入成功，请核对方案及模型后开始',true);}finally{$('importFile').value='';}});
 $('workspaceSelect').onchange=()=>requestWorkspace($('workspaceSelect').value);
-$('addWorkspace').onclick=()=>action(async()=>{const result=await api('/api/workspaces',{});await refreshWorkspaces();await switchWorkspace(result.id);const name=await workspaceDialog();if(name!==null){if(!name)throw Error('任务名称不能为空');await api('/api/workspace-name',{name});config.workspaceName=name;await refreshWorkspaces();}notice('新任务已创建。请打开它的阅卷浏览器登录，并进入要批改的题目页。',true);});
-$('pauseAll').onclick=()=>action(async()=>{await refreshWorkspaces();await Promise.all(workspaces.map(w=>api('/api/pause',{},w.id)));notice('已向所有任务发送暂停指令',true);});
+$('addWorkspace').onclick=()=>action(async()=>{const result=await api('/api/workspaces',{});await refreshWorkspaces();const switched=await switchWorkspace(result.id);if(!switched){await api('/api/workspaces',{action:'delete',id:result.id});await refreshWorkspaces();return;}const name=await workspaceDialog();if(name!==null){if(!name)throw Error('任务名称不能为空');await api('/api/workspace-name',{name});config.workspaceName=name;await refreshWorkspaces();}notice('新任务已创建。请打开它的阅卷浏览器登录，并进入要批改的题目页。',true);});
+$('pauseAll').onclick=()=>action(async()=>{await refreshWorkspaces();await Promise.all(workspaces.map(w=>api('/api/pause',{},w.id)));notice('已向所有任务发送暂停指令',true);}, true);
 const enhancements=createEnhancements({getConfig:()=>config,save,action,markDirty,renderPreset,renderUnits,renderProvider,renderWorkflow,getSnapshot:()=>state.snapshot,api,refreshSettings:renderSettings,notice});
 $('historySearch').oninput=()=>{clearTimeout(historySearchTimer);historySearchTimer=setTimeout(()=>action(()=>{historyPage=1;return renderHistory();}),180);};$('historyFilter').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('arbitrationFilter').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('historyPageSize').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('historyPrev').onclick=()=>action(()=>{historyPage=Math.max(1,historyPage-1);return renderHistory();});$('historyNext').onclick=()=>action(()=>{historyPage++;return renderHistory();});
 async function workspaceDialog(deleting=false) {
@@ -482,7 +493,7 @@ async function workspaceDialog(deleting=false) {
   return await new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='ok'?$('workspaceNameInput').value.trim():null),{once:true}));
 }
 $('renameWorkspace').onclick=()=>action(async()=>{const name=await workspaceDialog();if(name===null)return;if(!name)throw Error('任务名称不能为空');await api('/api/workspace-name',{name});config.workspaceName=name;await refreshWorkspaces();notice('任务已重命名',true);});
-$('deleteWorkspace').onclick=()=>action(async()=>{if(await workspaceDialog(true)===null)return;const deleted=await api('/api/workspaces',{action:'delete',id:workspace});dirty.clear();await switchWorkspace(deleted.nextId);await refreshWorkspaces();notice('任务已删除，原资料已归档保留',true);});
+$('deleteWorkspace').onclick=()=>action(async()=>{if(await workspaceDialog(true)===null)return;const deleted=await api('/api/workspaces',{action:'delete',id:workspace});for(const section of [...dirty])if(section!=='models')dirty.delete(section);$('dirtyBadge').hidden=!dirty.size;await switchWorkspace(deleted.nextId);await refreshWorkspaces();notice('任务已删除，原资料已归档保留',true);});
 function syncAutoSaveCorrectionRule() {
   const box = $('saveCorrectionRule');
   if (!box || box.disabled || box.dataset.userToggled === '1') return;
@@ -494,8 +505,9 @@ function syncAutoSaveCorrectionRule() {
 $('saveCorrectionRule')?.addEventListener('change', e => {
   if (e.isTrusted) e.target.dataset.userToggled = '1';
 });
-function updateScoreTotal(){const inputs=[...document.querySelectorAll('[data-score]')];$('scoreTotal').textContent=inputs.length?inputs.reduce((sum,i)=>sum+(Number(i.value)||0),0)+' 分':'—';}
-document.querySelector('#unitRows').addEventListener('input',()=>{$('unitTotal').textContent='分项总分 '+[...document.querySelectorAll('[data-unit=maxScore]')].reduce((sum,i)=>sum+(Number(i.value)||0),0)+' 分';});
+function updateScoreTotal(){const inputs=[...document.querySelectorAll('[data-score]')];const total=Math.round(inputs.reduce((sum,i)=>sum+(Number(i.value)||0),0)*100)/100;$('scoreTotal').textContent=inputs.length?total+' 分':'—';}
+function updateUnitTotal(){const inputs=[...document.querySelectorAll('[data-unit="maxScore"]')];const total=Math.round(inputs.reduce((sum,i)=>sum+(Number(i.value)||0),0)*100)/100;$('unitTotal').textContent=inputs.length?`分项总分 ${total} 分`:'';}
+document.querySelector('#unitRows').addEventListener('input',updateUnitTotal);document.querySelector('#unitRows').addEventListener('change',updateUnitTotal);
 document.querySelector('#resultPanel').addEventListener('input',e=>{updateScoreTotal();if(e.target?.matches?.('[data-score],#correction'))syncAutoSaveCorrectionRule();if(state.review&&state.countdown!==null)action(()=>api('/api/hold',{recordId:state.record.id}));});
 const adaptationUI=createAdaptationUI({getConfig:()=>config,api,action,notice,refresh:renderSettings,markDirty,onWebsiteChanged:()=>{pageCheckError='';}});
 let pollTimer = null;

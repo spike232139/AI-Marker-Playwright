@@ -112,6 +112,9 @@ test('UI incremental polish: metrics chips, row badges, mobile 6-col table, cali
   assert.match(firstRowText, /已改分/);
   const rowClass = await page.locator('#historyRows tr:first-child').getAttribute('class');
   assert.match(rowClass, /history-conflict/);
+  const summaryColumns = await page.locator('#historySummary').evaluate(el => getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length);
+  assert.ok(summaryColumns >= 2 && summaryColumns <= 6, 'history summary should use a responsive multi-column grid');
+  assert.equal(await page.locator('#historySummary > div').count(), 7);
 
   // Click interactive "改分" metric chip to filter down to 1 record, then click again to reset
   await page.locator('#historyMetrics [data-filter="corrected"]').click();
@@ -119,6 +122,13 @@ test('UI incremental polish: metrics chips, row badges, mobile 6-col table, cali
   assert.equal(await page.locator('#historyMetrics [data-filter="corrected"]').getAttribute('aria-pressed'), 'true');
   await page.locator('#historyMetrics [data-filter="corrected"]').click();
   await page.waitForFunction(() => document.querySelectorAll('#historyRows tr').length === 2);
+
+  // Manually changing the arbitration selector must clear the shortcut chip state.
+  await page.locator('#historyMetrics [data-filter="arbitrated"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#historyRows tr').length === 1);
+  await page.locator('#arbitrationFilter').selectOption('');
+  await page.waitForFunction(() => document.querySelectorAll('#historyRows tr').length === 2);
+  assert.equal(await page.locator('#historyMetrics [data-filter="arbitrated"]').getAttribute('aria-pressed'), 'false');
 
   // Open history detail dialog and step to next/prev record via button and keyboard arrow
   await page.locator('#historyRows tr:first-child td:nth-child(6) button').click();
@@ -203,6 +213,8 @@ test('UI incremental polish: metrics chips, row badges, mobile 6-col table, cali
   assert.equal(await page.locator('#modelRoleProgress').isVisible(), true);
   assert.match(await page.locator('#modelRoleProgress').innerText(), /主评：已完成\(第2次\) 4分/);
   assert.equal(await page.locator('#resultDetails .deduction-badge-conflict').count(), 1);
+  const scoreRowBackground = await page.locator('.score-input-row').evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.notEqual(scoreRowBackground, 'rgba(0, 0, 0, 0)');
   assert.match(await page.locator('#resultDetails .deduction-badge-conflict').innerText(), /-1分 · 过程简略\/跳步（跳步）/);
 
   // Check quick score button ("满分(5)") + auto-checking #saveCorrectionRule when reason is entered

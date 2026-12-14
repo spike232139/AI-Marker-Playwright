@@ -567,7 +567,7 @@ export function createEnhancements({getConfig,save,action,markDirty,renderPreset
     const overviewToggle=$('toggleTaskOverview'),overviewCards=$('workspaceCards');
     if(overviewToggle&&overviewCards&&!overviewCards.dataset.overviewInit&&overviewCards.children.length){
       overviewCards.dataset.overviewInit='1';
-      if(matchMedia('(max-width:800px)').matches){overviewToggle.setAttribute('aria-expanded','false');overviewCards.hidden=false;overviewSection.classList.add('is-compact');}
+      if(matchMedia('(max-width:800px)').matches){overviewToggle.setAttribute('aria-expanded','false');overviewCards.hidden=false;overviewCards.closest('.task-overview')?.classList.add('is-compact');}
     }
     const phase=$('phase')?.textContent?.trim() || '待开始';
     const cardName=$('workspaceCards')?.querySelector('.workspace-card.active .workspace-card-name')?.textContent?.trim();
