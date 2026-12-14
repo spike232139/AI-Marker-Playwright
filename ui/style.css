@@ -351,6 +351,9 @@ td{color:var(--ink-2)}
 td button{min-height:30px;padding:4px 10px;font-size:11px}
 .scoring-label-cell{min-width:96px;max-width:240px;white-space:normal;line-height:1.8;overflow-wrap:anywhere}
 .scoring-label-cell math{margin:0 2px}
+.scoring-standard{margin-top:4px;font-size:10px;line-height:1.55;color:var(--muted)}
+.scoring-standard>summary{cursor:pointer;white-space:nowrap}
+.scoring-standard>div{margin-top:3px;white-space:normal;color:var(--ink-3)}
 pre{margin:0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);color:var(--ink-3);font-family:var(--mono);font-size:11px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
 .events{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto}
 .events li{display:flex;gap:14px;padding:8px 0;border-bottom:1px solid var(--line);font-size:11px;line-height:1.65;color:var(--ink-2)}
@@ -802,6 +805,10 @@ main:has(#grading.is-running)>#taskSummary{display:none}
 .review-audit{margin-top:8px;padding:0 14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface)}
 .review-audit>summary{min-height:38px;font-size:11px;color:var(--ink-3)}
 .review-audit .table-wrap{margin:6px 0 12px}
+.model-evidence{margin-top:6px!important}
+.model-evidence>summary{color:var(--ink-2)}
+.scoring-reason{margin-top:4px;padding-top:4px;border-top:1px solid var(--line);color:var(--ink-3);font-size:10px;line-height:1.65}
+.result-record-meta{margin-top:8px}
 .review-images-title{margin-top:14px!important}
 #historyImages{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-bottom:10px}
 #historyImages img{width:auto;max-width:100%;max-height:360px;object-fit:contain;justify-self:start;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);cursor:zoom-in}
@@ -867,12 +874,6 @@ main:has(#grading.is-running)>#taskSummary{display:none}
 #rubricRequirements{min-height:170px}
 #rubricTeacherNotes{min-height:70px}
 .rubric-subject-level{display:grid;grid-template-columns:1fr;gap:8px;align-items:end}
-.rubric-quick-rules{min-width:0;margin:0;padding:9px;border:1px solid var(--line);border-radius:var(--radius-sm)}
-.rubric-quick-rules legend{padding:0 4px;font-size:12px;font-weight:700}
-.rubric-quick-rule-choices{display:flex;flex-wrap:wrap;gap:6px}
-.rubric-quick-rule{padding:5px 9px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--muted);font-size:11px}
-.rubric-quick-rule[aria-pressed="true"]{border-color:var(--brand-line);background:var(--brand-soft);color:var(--brand-strong);font-weight:700}
-.rubric-quick-rules .hint{margin:7px 0 0}
 .rubric-editable{float:right;color:var(--faint);font-size:9px;font-weight:400}
 .rubric-optional{color:var(--faint);font-size:9px;font-weight:400}
 .model-choose{margin-top:6px}

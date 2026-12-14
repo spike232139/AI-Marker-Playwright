@@ -215,9 +215,12 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
         const audit=auditGradingResult(config,result);
         const policyIssues=audit.issues;
         if(policyIssues.length){
-          const conflictTitle=audit.policyIssues.length&&audit.consistencyIssues.length
-            ?'评分口径与自洽冲突'
-            :audit.policyIssues.length?'评分口径冲突':'评分自洽冲突';
+          const rubricConflict=audit.consistencyIssues.some(issue=>/结构化标准与评分详情不一致/u.test(issue));
+          const conflictTitle=rubricConflict&&audit.policyIssues.length
+            ?'评分标准与口径冲突'
+            :rubricConflict?'结构化评分标准与详情冲突':audit.policyIssues.length&&audit.consistencyIssues.length
+              ?'评分口径与自洽冲突'
+              :audit.policyIssues.length?'评分口径冲突':'评分自洽冲突';
           result.policyAudit={policyIssues:audit.policyIssues,consistencyIssues:audit.consistencyIssues,issues:audit.issues};
           result.policyWarning=`${conflictTitle}：${policyIssues.join(' ')}请人工核对。`;
           result.formatWarning=[result.formatWarning,result.policyWarning].filter(Boolean).join('\n');
@@ -228,9 +231,9 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
           const hasDualArbitrator = Boolean(workflow.dualEval?.enabled && workflow.dualEval?.arbitration?.provider && workflow.dualEval?.arbitration?.model);
           const skipSlowDualPolicyRetry = hasDualArbitrator && role !== '仲裁' && attemptElapsedMs >= slowDualThresholdMs;
           if(!policyAnomaly && !skipSlowDualPolicyRetry && responseAttempt < 2 && budget.remaining>0 && !signal?.aborted){
-            policyAnomaly={...result,hadPolicyConflict:audit.policyIssues.length>0};
+            policyAnomaly={...result,hadPolicyConflict:audit.policyIssues.length>0,hadRubricConflict:rubricConflict};
             activePrompt=policyRetryPrompt(prompt,config,result,policyIssues);
-            progress({status:'retrying',message:audit.policyIssues.length?'评分口径与扣分依据冲突，正在按当前口径重新核验':'评分评语与分值存在矛盾，正在核对原答卷重新核验',attempt:responseAttempt+2});
+            progress({status:'retrying',message:rubricConflict?'评分详情与结构化标准不一致，正在按当前标准重新核验':audit.policyIssues.length?'评分口径与扣分依据冲突，正在按当前口径重新核验':'评分评语与分值存在矛盾，正在核对原答卷重新核验',attempt:responseAttempt+2});
             continue;
           }
           if (skipSlowDualPolicyRetry && !policyAnomaly) {
@@ -238,9 +241,9 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
           }
         }
         if(policyAnomaly){
-          const {hadPolicyConflict,...previous}=policyAnomaly;
+          const {hadPolicyConflict,hadRubricConflict,...previous}=policyAnomaly;
           result.policyVerification={status:policyIssues.length?'unresolved':'verified',previous};
-          if(!policyIssues.length)result.formatNote=[result.formatNote,hadPolicyConflict?'评分口径冲突已按原答卷和当前要求重新核验；采用核验结果。':'评分评语与分值冲突已按原答卷和当前要求重新核验；采用核验结果。'].filter(Boolean).join('\n');
+          if(!policyIssues.length)result.formatNote=[result.formatNote,hadRubricConflict?'评分详情已按结构化标准重新核验；采用核验结果。':hadPolicyConflict?'评分口径冲突已按原答卷和当前要求重新核验；采用核验结果。':'评分评语与分值冲突已按原答卷和当前要求重新核验；采用核验结果。'].filter(Boolean).join('\n');
         }
         if (verifyTotal && !totalAnomaly && responseAttempt < 2 && isRepairedTotalWarning(parsed.formatWarning) && budget.remaining > 0 && !signal?.aborted) {
           totalAnomaly = result;
@@ -347,7 +350,7 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
   catch(error){controller.abort(error);throw error;}
   const items = result => result.scoringDetails?.length ? result.scoringDetails : needsDetails ? [] : result.subScores || [];
   const match = sameScoringItems;
-  const isSupersededPolicyWarning = line => /^评分(?:口径(?:与自洽)?|自洽)冲突：/u.test(line);
+  const isSupersededPolicyWarning = line => /^(?:评分(?:口径(?:与自洽)?|自洽)冲突|结构化评分标准与详情冲突|评分标准与口径冲突)：/u.test(line);
   if (a.outputFailure || b.outputFailure) {
     if (a.outputFailure && b.outputFailure && (a.requestFailure || b.requestFailure)) {
       throw (a.requestFailure || b.requestFailure);

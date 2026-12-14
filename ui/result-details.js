@@ -3,6 +3,7 @@ import { alignScoringItems } from './scoring-labels.js';
 import { rubricPrompts } from './rubric-prompts.js';
 const items = result => result?.scoringDetails?.length ? result.scoringDetails : result?.subScores || [];
 const value = score => Number.isFinite(score) ? `${score} 分` : '未提供';
+const sameText = (first, second) => typeof first === 'string' && typeof second === 'string' && first.trim().replace(/\s+/gu, ' ') === second.trim().replace(/\s+/gu, ' ');
 export function formatDurationMs(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
   if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -135,6 +136,11 @@ function paragraph(container, title, text) {
   if(text === undefined || text === null || text === '') return;
   const content=node('div');renderFeedback(content,text);container.append(node('h3',title),content);
 }
+function appendScoringStandard(container, item) {
+  if(typeof item?.criteria!=='string'||!item.criteria.trim())return;
+  const standard=node('details');standard.className='scoring-standard';standard.append(node('summary','评分标准'));
+  const content=node('div');renderFeedback(content,item.criteria);standard.append(content);container.append(standard);
+}
 function historySection(container, title, text) {
   const section=node('section');section.className='review-section';section.append(node('h3',title));
   const content=node('div');content.className='review-content';renderFeedback(content,text);section.append(content);container.append(section);return content;
@@ -150,12 +156,7 @@ function reviewCard(container,title,result,arbitration=false) {
     model.className='review-model';
     card.append(model);
   }
-  const evidence=node('details');evidence.append(node('summary','查看识别与评分依据'));
-  paragraph(evidence,result?.outputFailure?.isRequestFailure?'请求异常':'输出结构异常',result?.outputFailure?.message);
-  paragraph(evidence,'识别答案',result?.studentAnswer || '未提供');paragraph(evidence,'评分依据',result?.comment || '未提供');
-  paragraph(evidence,'模型耗时',formatDurationMs(result?.durationMs));
-  paragraph(evidence,'模型用量',formatUsage(result?.usage));
-  card.append(evidence);container.append(card);
+  container.append(card);
 }
 function historyOverview(container,record) {
   const result=record.result,grid=node('div');grid.className='review-overview';
@@ -187,7 +188,7 @@ function historyOverview(container,record) {
   if(dual) {
     const section=node('section');section.className='review-section';section.append(node('h3','双评结果'));
     const summary=node('div');summary.className='review-score-card';
-    const delta=node('div');delta.className='review-score-row';delta.append(node('span','分差'),node('strong',value(Math.abs(dual.a?.score-dual.b?.score))));
+    const delta=node('div');delta.className='review-score-row';delta.append(node('span','总分差'),node('strong',value(Math.abs(dual.a?.score-dual.b?.score))));
     const status=node('div');status.className='review-score-row';status.append(node('span','判定结果'));
     const badge=node('strong',({consensus:'逐项一致',average:'阈值内平均',arbitration:'⚠ 三评仲裁'})[dual.result]||dual.result);if(dual.result==='arbitration')badge.className='review-arbitration-text';status.append(badge);
     summary.append(delta,status);section.append(summary);
@@ -240,10 +241,10 @@ function historyOverview(container,record) {
     }
     container.append(section);
   }
-  const audit=node('details');audit.className='review-audit';audit.append(node('summary','展开查看每小问得分对照、字迹检查与提交回执'));
-  const body=node('div');renderResultDetails(body,record,false);audit.append(body);container.append(audit);
+  const audit=node('details');audit.className='review-audit';audit.append(node('summary','展开评阅审计：逐项依据、模型原文、字迹检查与提交回执'));
+  const body=node('div');renderResultDetails(body,record,false,{context:'history-audit'});audit.append(body);container.append(audit);
 }
-function readingDetails(container, result) {
+function readingDetails(container, result, warningsShown = false) {
   paragraph(container,'本次评分口径',rubricPrompts[result?.expectedGradingMode]?.label);
   if(result?.outputFailure){
     const isReq = result.outputFailure.isRequestFailure;
@@ -254,7 +255,7 @@ function readingDetails(container, result) {
     );
     return;
   }
-  paragraph(container,'待人工核对',cleanPolicyText(result?.formatWarning));
+  if(!warningsShown)paragraph(container,'待人工核对',cleanPolicyText(result?.formatWarning));
   paragraph(container,'评分格式核对',result?.formatNote);
   if(result?.policyVerification?.previous){
     const pv=result.policyVerification;
@@ -264,29 +265,64 @@ function readingDetails(container, result) {
   } else if(result?.policyVerification?.status==='deferred-to-arbitration'){
     paragraph(container,'口径与自洽核验',`本路单次耗时较长（${formatDurationMs(result.policyVerification.skippedSlowRetryMs)}），已跳过同模型原地二次重跑，直接交由双评比对/仲裁决断。`);
   }
-  paragraph(container, '书写识别检查', result?.recognitionWarning || ((result?.recognition?.status === 'clear' || result?.recognitionWarning === '') && result.recognition?.coverageChecked ? 'AI 已看完全部答题区域，字迹清晰，没有影响打分的疑问。' : '此结果未记录完整的书写识别检查。'));
+  if(!warningsShown || !result?.recognitionWarning)paragraph(container, '书写识别检查', result?.recognitionWarning || ((result?.recognition?.status === 'clear' || result?.recognitionWarning === '') && result.recognition?.coverageChecked ? 'AI 已看完全部答题区域，字迹清晰，没有影响打分的疑问。' : '此结果未记录完整的书写识别检查。'));
   for (const note of Array.isArray(result?.recognition?.notes) ? result.recognition.notes : []) if (typeof note === 'string') paragraph(container, '涂改及位置说明', note);
   for (const issue of Array.isArray(result?.recognition?.issues) ? result.recognition.issues : []) if (issue && typeof issue === 'object') paragraph(container, `${issue.affectsScore === false && issue.impactReason ? '书写说明（模型判定不影响评分）' : '识别疑点'} · ${issue.location || '位置未说明'}`, `可见内容：${issue.observed || '未说明'}；说明：${issue.reason || '未说明'}${issue.impactReason ? '；评分影响：' + issue.impactReason : ''}`);
 }
-export function renderResultDetails(container, record, history = false) {
+function modelEvidence(container, title, result, finalResult) {
+  const duration = formatDurationMs(result?.durationMs);
+  const detail=node('details');detail.className='model-evidence';detail.append(node('summary',`${title} · ${formatModelName(result) || '模型名未记录'} · ${value(result?.score)}${duration ? ` · ${duration}` : ''}`));
+  let hasDistinctEvidence=false;
+  if(result?.outputFailure){paragraph(detail,result.outputFailure.isRequestFailure?'请求异常':'输出结构异常',result.outputFailure.message);hasDistinctEvidence=true;}
+  if(result?.studentAnswer && !sameText(result.studentAnswer,finalResult.studentAnswer)){paragraph(detail,'识别答案',result.studentAnswer);hasDistinctEvidence=true;}
+  if(result?.expectedGradingMode && result.expectedGradingMode!==finalResult.expectedGradingMode){paragraph(detail,'本次评分口径',rubricPrompts[result.expectedGradingMode]?.label);hasDistinctEvidence=true;}
+  if(result?.formatWarning && !sameText(result.formatWarning,finalResult.formatWarning)){paragraph(detail,'待人工核对',cleanPolicyText(result.formatWarning));hasDistinctEvidence=true;}
+  if(result?.formatNote && !sameText(result.formatNote,finalResult.formatNote)){paragraph(detail,'评分格式核对',result.formatNote);hasDistinctEvidence=true;}
+  if(result?.policyVerification && JSON.stringify(result.policyVerification)!==JSON.stringify(finalResult.policyVerification)){
+    const verification=result.policyVerification;
+    if(verification.previous)paragraph(detail,'口径与自洽核验',verification.status==='verified'
+      ? `已自动重试核验并通过（核验前得分 ${value(verification.previous.score)} → 当前 ${value(result.score)}）`
+      : `自动核验未消除冲突（初评 ${value(verification.previous.score)}；${verification.message || '请人工核对'}）`);
+    else if(verification.status==='deferred-to-arbitration')paragraph(detail,'口径与自洽核验',`本路单次耗时较长（${formatDurationMs(verification.skippedSlowRetryMs)}），已跳过同模型原地二次重跑，直接交由双评比对/仲裁决断。`);
+    hasDistinctEvidence=true;
+  }
+  if(result?.recognitionWarning && !sameText(result.recognitionWarning,finalResult.recognitionWarning)){paragraph(detail,'书写识别检查',result.recognitionWarning);hasDistinctEvidence=true;}
+  for(const note of Array.isArray(result?.recognition?.notes)?result.recognition.notes:[])if(typeof note==='string'&&!(finalResult.recognition?.notes||[]).some(value=>sameText(value,note))){paragraph(detail,'涂改及位置说明',note);hasDistinctEvidence=true;}
+  for(const issue of Array.isArray(result?.recognition?.issues)?result.recognition.issues:[])if(issue&&typeof issue==='object'&&!(finalResult.recognition?.issues||[]).some(value=>JSON.stringify(value)===JSON.stringify(issue))){paragraph(detail,`${issue.affectsScore===false&&issue.impactReason?'书写说明（模型判定不影响评分）':'识别疑点'} · ${issue.location || '位置未说明'}`,`可见内容：${issue.observed || '未说明'}；说明：${issue.reason || '未说明'}${issue.impactReason ? '；评分影响：'+issue.impactReason : ''}`);hasDistinctEvidence=true;}
+  const aligned=alignScoringItems(items(finalResult),items(result));
+  for(const {items:[finalItem,item],ambiguous} of aligned){
+    if(!item)continue;
+    const reason=item.reason || item.comment;
+    if(ambiguous || item.score!==finalItem?.score || !sameText(reason,finalItem?.reason || finalItem?.comment)){
+      paragraph(detail,`${item.label} · ${value(item.score)}`,reason);hasDistinctEvidence=true;
+    }
+  }
+  if(result?.comment && !sameText(result.comment,finalResult.comment) && !String(finalResult.comment||'').includes(result.comment.trim())){
+    paragraph(detail,'评分依据',result.comment);hasDistinctEvidence=true;
+  }
+  if(!hasDistinctEvidence){const hint=node('p','与最终结果相同的内容已合并显示，未重复展开。');hint.className='hint';detail.append(hint);}
+  paragraph(detail,'模型用量',formatUsage(result?.usage));container.append(detail);
+}
+export function renderResultDetails(container, record, history = false, {context = 'standalone'} = {}) {
   container.replaceChildren(); const result = record.result;
   if(record.modelRequestFailure) paragraph(container,'模型请求失败',`${record.modelRequestFailure.provider || '供应商未记录'} · ${record.modelRequestFailure.model || '模型未记录'} · ${record.modelRequestFailure.type || '请求失败'}${record.modelRequestFailure.attempts ? ` · 请求${record.modelRequestFailure.attempts}次` : ''}${Number.isFinite(record.modelRequestFailure.durationMs) ? ` · 耗时 ${formatDurationMs(record.modelRequestFailure.durationMs)}` : ''}`);
   if(!result) { paragraph(container,'评阅耗时',formatRecordTiming(record)); paragraph(container,'异常说明',record.error); return; }
   if(history) { historyOverview(container,record); return; }
-  if(record.submissionCode) paragraph(container,'答卷编号',record.submissionCode);
-  paragraph(container,'模型总分 → 最终分数',`${value(result.rawScore ?? record.originalResult?.score ?? result.score)} → ${value(result.score)}`);
-  paragraph(container,'评阅耗时',formatRecordTiming(record));
-  paragraph(container,'模型用量',formatUsage(result.totalUsage || result.usage));
-  readingDetails(container, result);
+  const historyAudit=context==='history-audit';
+  const metadata=context==='live'?node('details'):container;
+  if(metadata!==container){metadata.className='result-record-meta';metadata.append(node('summary','耗时、模型用量与提交记录'));}
+  if(!historyAudit){
+    if(record.submissionCode)paragraph(metadata,'答卷编号',record.submissionCode);
+    const modelScore=result.rawScore ?? record.originalResult?.score ?? result.score;
+    if(modelScore!==result.score)paragraph(container,'模型总分 → 最终分数',`${value(modelScore)} → ${value(result.score)}`);
+    paragraph(metadata,'评阅耗时',formatRecordTiming(record));
+    paragraph(metadata,'模型用量',formatUsage(result.totalUsage || result.usage));
+  }
+  readingDetails(container, result, context==='live');
   if (result.recognitionDecision === 'arbitration') paragraph(container, '存疑处理', '按你的设置已直接采用仲裁模型的分数继续批改；字迹存疑记录已保留，方便事后抽查。');
   if (result.recognitionDecision === 'three-way-consensus') paragraph(container, '存疑处理', '三个模型的总分和每小问得分完全一致，已直接采用一致分数；字迹存疑记录已保留。');
-  if (result.recognitionArbitration) {
-    for (const [title, r] of [['首次识别', result.recognitionArbitration.primary], ['识别仲裁', result.recognitionArbitration.verdict]]) {
-      const detail=node('details');detail.append(node('summary',`${title} · ${r?.model || '模型名未记录'} · ${value(r?.score)}`));readingDetails(detail,r);paragraph(detail,'评分依据',r?.comment);paragraph(detail,'模型用量',formatUsage(r?.usage));container.append(detail);
-    }
-  }
   const dual = result.dualEval;
-  if(dual) {
+  if(dual && !historyAudit) {
     paragraph(container,'双阅判定',`${{consensus:'逐项一致',average:'主观题阈值内平均',arbitration:'已调用仲裁'}[dual.result] || dual.result}；主评 ${value(dual.a?.score)}，复评 ${value(dual.b?.score)}，总分差 ${value(Math.abs(dual.a?.score - dual.b?.score))}。总分差不代表各项一致。`);
   }
   const finalItems = items(dual?.verdict || result), aItems = items(dual?.a), bItems = items(dual?.b);
@@ -320,9 +356,11 @@ export function renderResultDetails(container, record, history = false) {
         } else {
           cell=index===0 || (!dual && index===3) ? formattedNode('td',t) : node('td',t);
         }
-        if(index===0)cell.className='scoring-label-cell';
+        if(index===0){cell.className='scoring-label-cell';if(f?.id)cell.dataset.scoringItemId=f.id;appendScoringStandard(cell,f);}
         if(!dual && index===3)appendDeductionBadges(cell,f,result?.expectedGradingMode);
         if(dual && index===4){
+          const reason=f?.reason || f?.comment;
+          if(reason){const evidence=formattedNode('div',reason);evidence.className='scoring-reason';cell.append(evidence);}
           if(dual.result==='average' && a && b && a.score!==b.score && !(f?.deductions?.some(d=>d?.role))){
             appendDeductionBadges(cell,a,result?.expectedGradingMode,'主评');
             appendDeductionBadges(cell,b,result?.expectedGradingMode,'复评');
@@ -335,16 +373,13 @@ export function renderResultDetails(container, record, history = false) {
     }
     table.append(tbody);wrap.append(table);container.append(wrap);
   } else paragraph(container,'逐项评分','此记录未保存逐项明细；不能从总分补推各项得分。');
-  if(dual) for(const [title,r] of [['主评',dual.a],['复评',dual.b],...(dual.result==='arbitration' ? [['仲裁',dual.verdict || result]] : [])]) {
-    const durSuffix = Number.isFinite(r?.durationMs) ? ` · ${formatDurationMs(r.durationMs)}` : '';
-    const detail=node('details');detail.append(node('summary',`${title} · ${formatModelName(r) || '模型名未记录'} · ${value(r?.score)}${durSuffix}`));
-    paragraph(detail,'识别答案',r?.studentAnswer || '未提供');
-    readingDetails(detail, r);
-    for(const item of items(r)) paragraph(detail,`${item.label} · ${value(item.score)}`,item.reason || item.comment);
-    paragraph(detail,'评分依据',r?.comment || '未提供');paragraph(detail,'模型耗时',formatDurationMs(r?.durationMs));paragraph(detail,'模型用量',formatUsage(r?.usage));container.append(detail);
+  if(result.recognitionArbitration){
+    for(const [title,model] of [['首次识别',result.recognitionArbitration.primary],['识别仲裁',result.recognitionArbitration.verdict]])modelEvidence(container,title,model,result);
   }
-  paragraph(container,'人工改分原因',record.correctionReason);
-  if(record.originalResult) paragraph(container,'人工调整前得分',value(record.originalResult.score));
-  paragraph(container,'提交状态',record.receipt?.confirmed ? `服务器已确认保存：${(record.receipt.scores || [result.score]).map(value).join('、')}` : record.state === 'filled' ? '已把分数填入网页，等待在网页上点击提交' : record.state === 'submitted' ? '已提交（早期记录未保存网站回执）' : '尚未提交到阅卷网站');
-  paragraph(container,'异常说明',record.error);
+  if(dual)for(const [title,model] of [['主评',dual.a],['复评',dual.b],...(dual.result==='arbitration'?[['仲裁',dual.verdict || result]]:[])])modelEvidence(container,title,model,result);
+  if(!historyAudit)paragraph(metadata,'人工改分原因',record.correctionReason);
+  if(record.originalResult)paragraph(metadata,'人工调整前得分',value(record.originalResult.score));
+  paragraph(metadata,'提交状态',record.receipt?.confirmed ? `服务器已确认保存：${(record.receipt.scores || [result.score]).map(value).join('、')}` : record.state === 'filled' ? '已把分数填入网页，等待在网页上点击提交' : record.state === 'submitted' ? '已提交（早期记录未保存网站回执）' : '尚未提交到阅卷网站');
+  paragraph(metadata,'异常说明',record.error);
+  if(metadata!==container)container.append(metadata);
 }

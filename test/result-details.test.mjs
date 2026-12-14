@@ -11,7 +11,7 @@ test('详情显示同总分不同分项、仲裁依据、旧记录缺失和文�
     const {renderResultDetails}=await import('/result-details.js');window.renderResultDetails=renderResultDetails;
     const a={score:4,model:'主模型',studentAnswer:'作答A',comment:'第一项符合规则',scoringDetails:[{label:'第一空',score:4},{label:'第二空',score:0}]};
     const b={...a,model:'复模型',scoringDetails:[{label:'第一空',score:0},{label:'第二空',score:4}]};
-    const verdict={score:2,model:'仲裁模型',comment:'<script>window.injected=true</script>有效数字不足扣分',scoringDetails:[{label:'第一空',score:2,reason:'有效数字不足'},{label:'第二空',score:0}]};
+    const verdict={score:2,model:'仲裁模型',comment:'<script>window.injected=true</script>有效数字不足扣分',scoringDetails:[{id:'rubric-item-1',label:'第一空',maxScore:4,score:2,criteria:'有效数字完整且结果正确得4分。',reason:'有效数字不足'},{label:'第二空',score:0}]};
     renderResultDetails(document.querySelector('#details'),{mode:'unattended',presetName:'方案',state:'submitted',result:{...verdict,dualEval:{result:'arbitration',a,b,verdict}},receipt:{confirmed:true,scores:[2]}},true);
   });
   await page.evaluate(async()=>{
@@ -38,7 +38,10 @@ test('详情显示同总分不同分项、仲裁依据、旧记录缺失和文�
   assert.equal(await page.locator('.review-overview .review-score').count(),2);assert.equal(await page.locator('.review-score-card').count(),4);
   assert.match(await page.locator('#details').innerText(),/老师A 评分/);assert.match(await page.locator('#details').innerText(),/三评仲裁/);
   await page.locator('.review-audit > summary').click();
-  const text=await page.locator('#details').innerText();assert.match(text,/无人值守/);assert.match(text,/分数不一致/);assert.match(text,/总分差 0 分/);assert.match(text,/服务器已确认保存/);
+  assert.equal(await page.locator('.scoring-standard').count(),1);
+  await page.locator('.scoring-standard > summary').click();
+  assert.match(await page.locator('.scoring-standard').innerText(),/有效数字完整且结果正确得4分/);
+  const text=await page.locator('#details').innerText();assert.match(text,/无人值守/);assert.match(text,/分数不一致/);assert.match(text,/总分差[\s\S]*0 分/);assert.match(text,/服务器已确认保存/);
   await page.getByText('仲裁 · 仲裁模型 · 2 分',{exact:true}).click();assert.match(await page.locator('#details').innerText(),/有效数字不足扣分/);assert.equal(await page.evaluate(()=>window.injected),undefined);
   await page.evaluate(()=>window.renderResultDetails(document.querySelector('#details'),{result:{score:2,subScores:[]}},true));
   await page.locator('.review-audit > summary').click();
@@ -143,6 +146,23 @@ test('详情显示同总分不同分项、仲裁依据、旧记录缺失和文�
   assert.match(secondRowText,/\[复评\] -5分/);
   assert.ok(await secondRow.locator('.deduction-badge math').count()>=2);
   assert.ok(await page.locator('#details .review-section math').count()>=6);
+  await page.evaluate(()=>{
+    const scoringDetails=[{label:'第（1）问',maxScore:4,score:4,criteria:'正确列出方程得4分',reason:'方程和结果正确'},{label:'第（2）问',maxScore:2,score:1,reason:'单位有误'}];
+    const a={score:5,model:'主评模型',comment:'主评总评',studentAnswer:'共同识别答案',scoringDetails:structuredClone(scoringDetails)};
+    const b={score:4,model:'复评模型',comment:'复评结论有差异',studentAnswer:'复核识别答案',scoringDetails:[{...scoringDetails[0]},{...scoringDetails[1],score:0,reason:'量纲错误'}]};
+    const verdict={score:5,model:'仲裁模型',comment:'主评总评\n复评结论有差异',studentAnswer:'共同识别答案',scoringDetails,dualEval:{result:'arbitration',a,b,verdict:{score:5,model:'仲裁模型',comment:'主评总评\n复评结论有差异',scoringDetails}}};
+    window.renderResultDetails(document.querySelector('#details'),{state:'review',result:verdict,timing:{activeDurationMs:2000}},false,{context:'live'});
+  });
+  assert.equal(await page.locator('#details .result-record-meta').count(),1);
+  assert.equal(await page.locator('#details .result-record-meta').evaluate(el=>el.open),false);
+  assert.equal(await page.locator('#details .scoring-reason').count(),2);
+  assert.equal(await page.locator('#details .model-evidence').count(),3);
+  await page.locator('#details .model-evidence').nth(0).locator('summary').click();
+  const primaryAudit=await page.locator('#details .model-evidence').nth(0).innerText();
+  assert.doesNotMatch(primaryAudit,/方程和结果正确|主评总评/);
+  await page.locator('#details .model-evidence').nth(1).locator('summary').click();
+  assert.match(await page.locator('#details .model-evidence').nth(1).innerText(),/量纲错误/);
+  assert.doesNotMatch(await page.locator('#details').innerText(),/review-score-card/);
 });
 
 test('多公式扣分徽章保持内联换行且不截断、清理异常ANSI控制序列', {timeout:30000}, async t=>{

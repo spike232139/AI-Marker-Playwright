@@ -1,5 +1,5 @@
 import {rubricSubjects,rubricRequirements,rubricScoringMethods,rubricPolicy,rubricGradingSettings,rubricPrompts,extractRubricStrictness,resolvePresetStrictness} from './rubric-prompts.js';
-import {subjectReviewSummaries,subjectTaskTypes} from './subject-review-rules.js';
+import {subjectReviewSummaries} from './subject-review-rules.js';
 import { MAX_SCORE_ALLOCATION_ITEMS, MAX_SCORE_LABEL_LENGTH, validateScoreAllocationItems } from './scoring-labels.js';
 export function setupRubricGenerator({getConfig, getImages, action, api, markDirty}) {
   const $ = id => document.getElementById(id);
@@ -50,8 +50,7 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
   scoreColumn.querySelector('.rubric-score-numbers').append($('rubricMaxScore').closest('label'), $('rubricRoundStep').closest('label'));
   answerColumn.append(subjectLevel);
   answerColumn.insertAdjacentHTML('beforeend',`<label>给分方式<select id="rubricScoringMethod"></select><span id="rubricMethodHint" class="hint"></span></label>
-    <fieldset class="rubric-quick-rules"><legend>快捷规则 <span class="rubric-optional">可多选，添加到补充要求</span></legend><div id="rubricQuickRuleChoices" class="rubric-quick-rule-choices"></div><p id="rubricQuickRuleHint" class="hint">先选择学科，再选择本题适用的规则；混合题可以组合多个规则。</p></fieldset>
-    <label>本题补充要求 <span class="rubric-optional">选填</span><textarea id="rubricTeacherNotes" rows="3" maxlength="2000"></textarea><span class="hint">写本题的特殊约定即可，切换学科或宽严程度会保留。</span></label>
+    <label>本题补充要求 <span class="rubric-optional">选填</span><textarea id="rubricTeacherNotes" rows="3" maxlength="2000"></textarea><span class="hint">仅写题目中的特殊评分约定；学科通用规则会自动应用。切换学科或宽严程度时保留。</span></label>
     <label class="check"><input id="rubricIncludeCorrections" type="checkbox">参考改分记录生成评分条款建议</label>
     <span class="hint">建议写入本次标准草稿；阅卷时另行生效的补充规则在方案页面设置。</span>
     <div class="rubric-policy-summary"><strong>当前评分口径</strong><p id="rubricPolicySummary"></p><p id="rubricSubjectReviewSummary"></p><span>遵守分值与步长 · 认可等价答案 · 不猜补学生作答</span></div>`);
@@ -74,11 +73,11 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
   $('rubricModel').before(modelInputRow);modelInputRow.append($('rubricModel'));
   modelInputRow.insertAdjacentHTML('beforeend','<button id="rubricChooseModel" type="button" aria-expanded="false" aria-controls="rubricModelPicker">选择模型</button>');
   modelPanel.insertAdjacentHTML('beforeend','<section id="rubricModelPicker" class="rubric-model-picker" hidden><label>搜索模型<input id="rubricModelSearch" placeholder="输入名称筛选模型" autocomplete="off"></label><p id="rubricModelHint" class="hint"></p><div id="rubricModelChoices" class="model-choice-list"></div></section>');
-  answerColumn.insertAdjacentHTML('afterbegin','<div class="rubric-panel-heading"><h3>学科与给分方式</h3><span>按需组合快捷规则，适配混合设问</span></div>');
+  answerColumn.insertAdjacentHTML('afterbegin','<div class="rubric-panel-heading"><h3>学科与给分方式</h3><span>按题目内容生成评分标准</span></div>');
   const promptLabel=$('rubricRequirements').closest('label').firstChild;
   const footer=document.createElement('div');footer.className='rubric-generator-footer';
   footer.append(form.nextElementSibling,$('generateRubric'));form.after(footer);
-  let generating = false, draftSettings, customRequirements='', allocationItems=[];
+  let generating = false, draftSettings, draftRubricItems=null, draftRubricSourceText='', customRequirements='', allocationItems=[];
   const readAllocation = () => validateScoreAllocationItems(allocationItems, $('rubricMaxScore').valueAsNumber, $('rubricRoundStep').valueAsNumber);
   function updateAllocationSummary() {
     const summary = $('rubricAllocationSummary');
@@ -163,39 +162,8 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
     hint.hidden = true;
     hint.textContent = '';
   };
-  const normalizeRuleLine=line=>line.trim().replace(/^(?:[-*•]\s*|\d+[.、．]\s*)/u,'').trim();
-  const selectedQuickRuleTasks=()=>{
-    const notes=new Set(($('rubricTeacherNotes').value||'').split(/\r?\n/u).map(normalizeRuleLine));
-    return Object.values(subjectTaskTypes[$('rubricSubject').value]||{}).filter(task=>notes.has(task.guidance.replace(/^题型细分核验（[^）]+）：/u,'').trim()));
-  };
-  let lastQuickRuleSubject='';
   const policySettings=()=>{
-    const selectedRules=selectedQuickRuleTasks();
-    return {version:2,subject:$('rubricSubject').value,taskType:'',excludeBraking:$('rubricSubject').value==='physics'&&selectedRules.length>0&&selectedRules.every(task=>task.excludeBraking),strictness:currentStrictness(),scoringMethod:$('rubricScoringMethod').value,notes:$('rubricTeacherNotes').value,useCustomPrompt:$('rubricUseCustomPrompt').checked,customRequirements,scoreAllocation:$('rubricScoreAllocation').value};
-  };
-  function renderQuickRules(){
-    const subject=$('rubricSubject').value;
-    const rules=Object.values(subjectTaskTypes[subject]||{});
-    const selected=new Set(($('rubricTeacherNotes').value||'').split(/\r?\n/u).map(normalizeRuleLine));
-    $('rubricQuickRuleChoices').replaceChildren(...rules.map(task=>{
-      const rule=task.guidance.replace(/^题型细分核验（[^）]+）：/u,'').trim();
-      const button=document.createElement('button');button.type='button';button.className='rubric-quick-rule';button.textContent=task.label;
-      button.setAttribute('aria-pressed',String(selected.has(rule)));
-      button.title=rule;
-      button.onclick=()=>{
-        const notes=$('rubricTeacherNotes');
-        const lines=notes.value.split(/\r?\n/u).map(line=>line.trim()).filter(Boolean);
-        const index=lines.findIndex(line=>normalizeRuleLine(line)===rule);
-        if(index>=0)lines.splice(index,1);else lines.push(`- ${rule}`);
-        const next=lines.join('\n');
-        if(next.length>2000){$('rubricQuickRuleHint').textContent='补充要求最多 2000 字；请先删减文字后再添加。';return;}
-        notes.value=next;$('rubricQuickRuleHint').textContent='已选择的规则已加入下方补充要求，可继续编辑。';
-        renderQuickRules();updateRequirements();
-      };
-      return button;
-    }));
-    $('rubricQuickRuleChoices').setAttribute('aria-label',subject?`${rubricSubjects[subject].label}快捷规则`:'学科快捷规则');
-    if(!subject)$('rubricQuickRuleHint').textContent='先选择学科，再选择本题适用的规则；混合题可以组合多个规则。';
+    return {version:2,subject:$('rubricSubject').value,taskType:'',strictness:currentStrictness(),scoringMethod:$('rubricScoringMethod').value,notes:$('rubricTeacherNotes').value,useCustomPrompt:$('rubricUseCustomPrompt').checked,customRequirements,scoreAllocation:$('rubricScoreAllocation').value};
   }
   const updateRequirements=()=>{
     const settings=policySettings(),method=rubricScoringMethods[settings.scoringMethod];
@@ -218,11 +186,9 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
     $('rubricPromptHint').textContent=settings.useCustomPrompt?'由你直接编写学科与宽严要求；给分方式、本题补充要求、总分与步长仍会自动生效。取消勾选可恢复默认模板。':'已根据所选学科、宽严程度和给分方式自动组好指令；平时只需填上方“本题补充要求”，特殊情况再勾选手动改写。';
   };
   $('rubricSubject').onchange=()=>{
-    const oldRules=new Set(Object.values(subjectTaskTypes[lastQuickRuleSubject]||{}).map(task=>task.guidance.replace(/^题型细分核验（[^）]+）：/u,'').trim()));
-    $('rubricTeacherNotes').value=$('rubricTeacherNotes').value.split(/\r?\n/u).filter(line=>!oldRules.has(normalizeRuleLine(line))).join('\n');
-    lastQuickRuleSubject=$('rubricSubject').value;renderQuickRules();updateRequirements();
+    updateRequirements();
   };
-  $('rubricScoringMethod').onchange=updateRequirements;$('rubricTeacherNotes').oninput=()=>{renderQuickRules();updateRequirements();};
+  $('rubricScoringMethod').onchange=updateRequirements;$('rubricTeacherNotes').oninput=updateRequirements;
   $('rubricUseCustomPrompt').onchange=()=>{if($('rubricUseCustomPrompt').checked&&!customRequirements)customRequirements=rubricRequirements($('rubricSubject').value,currentStrictness());updateRequirements();};
   $('rubricRequirements').oninput=()=>{if($('rubricUseCustomPrompt').checked)customRequirements=$('rubricRequirements').value;};
   document.addEventListener('preset-strictness-sync', () => {
@@ -311,9 +277,7 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
     $('rubricLegacyAllocationDetails').open = !allocationItems.length && !!saved.scoreAllocation;
     renderAllocationItems();
     $('rubricSubject').value = saved.subject;
-    lastQuickRuleSubject=saved.subject;
     $('rubricScoringMethod').value=saved.scoringMethod;$('rubricTeacherNotes').value=saved.notes;
-    renderQuickRules();
     $('rubricUseCustomPrompt').checked=saved.useCustomPrompt;if($('rubricIncludeCorrections'))$('rubricIncludeCorrections').checked=false;customRequirements=saved.customRequirements;
     promptDetails.open=saved.useCustomPrompt;updateRequirements();
     $('rubricModel').value = config.providers[workflow?.model?.provider] ? workflow?.model?.model || '' : '';closeModelPicker();$('rubricModelSearch').value='';catalog();
@@ -329,7 +293,6 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
     generating = true;
     closeModelPicker();
     for (const id of generationControls) $(id).disabled = true;
-    $('rubricQuickRuleChoices').querySelectorAll('button').forEach(button=>{button.disabled=true;});
     $('rubricDraft').hidden = true;
     $('fillRecognizedText').checked = false;
     $('rubricGenerationStatus').textContent = '正在读取题目和参考答案并生成评分标准…';
@@ -348,6 +311,7 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
         scoreAllocation:draftSettings.scoreAllocationItems.length ? '' : draftSettings.scoreAllocation,
         rubric:$('rubric').value, ...(corrections ? { corrections } : {})
       });
+      draftRubricItems=result.rubricItems||null;draftRubricSourceText=result.rubric;
       $('questionSource').textContent = question.text.trim() ? '教师原文' : '图片识别，待核对';
       $('answerSource').textContent = answer.text.trim() ? '教师原文' : '图片识别，待核对';
       $('fillRecognizedText').disabled = !!(question.text.trim() && answer.text.trim());
@@ -355,11 +319,12 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
       $('rubricWarnings').replaceChildren(...(result.warnings.length ? result.warnings : ['模型未报告疑点，请检查答案、分项和总分分配。']).map(text => Object.assign(document.createElement('li'), {textContent:text})));
       $('rubricDraft').hidden = false; $('rubricGenerationStatus').textContent = result.rubric ? '草稿已生成，请检查后使用。' : '资料不足，未生成标准；请补充下列内容后重试。';
     } catch (error) { $('rubricGenerationStatus').textContent = error.message; }
-    finally { generating = false; for (const id of generationControls) $(id).disabled = false; $('rubricQuickRuleChoices').querySelectorAll('button').forEach(button=>{button.disabled=false;}); }
+    finally { generating = false; for (const id of generationControls) $(id).disabled = false; }
   });
   $('applyGeneratedRubric').onclick = () => {
     if (!$('generatedRubric').value.trim()) return;
-    $('rubric').value = $('generatedRubric').value;
+    const rubricText=$('generatedRubric').value;
+    $('rubric').value = rubricText;
     $('maxScore').value = draftSettings.maxScore;
     $('roundStep').value = draftSettings.roundStep;
     $('gradingStrictness').value = draftSettings.strictness;
@@ -367,7 +332,10 @@ export function setupRubricGenerator({getConfig, getImages, action, api, markDir
     mismatchAcknowledged = false;
     refreshStrictnessMismatchHint();
     const {maxScore,roundStep,...generationSettings}=draftSettings;
-    getConfig().presets[$('presetSelect').value].rubricGeneration = generationSettings;
+    const preset=getConfig().presets[$('presetSelect').value];
+    preset.rubricGeneration = generationSettings;
+    if(draftRubricItems&&rubricText===draftRubricSourceText)preset.rubricItems={...draftRubricItems,sourceText:rubricText};
+    else delete preset.rubricItems;
     if ($('fillRecognizedText').checked) for (const field of ['question','answer']) if (!$(field).value.trim()) $(field).value = $(field === 'question' ? 'generatedQuestion' : 'generatedAnswer').value;
     document.dispatchEvent(new Event('preset-preview-refresh'));
     markDirty('presets'); $('rubricGeneratorDialog').close();

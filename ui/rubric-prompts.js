@@ -167,10 +167,10 @@ const subjectSolutionPolicies = new Map([
 ]);
 
 function physicsSolutionPolicyFor(taskType, excludeBrakingOverride=false) {
-  const excludeBraking = excludeBrakingOverride || Boolean(taskType && subjectTaskTypes.physics?.[taskType]?.excludeBraking);
-  return (excludeBraking
-    ? [physicsSolutionPolicy, physicsVectorPolicy, physicsEquivalencePolicy]
-    : [physicsSolutionPolicy, physicsBrakingExample, physicsVectorPolicy, physicsEquivalencePolicy]
+  const includeBrakingExample = taskType === 'mechanics_calc' && !excludeBrakingOverride;
+  return (includeBrakingExample
+    ? [physicsSolutionPolicy, physicsBrakingExample, physicsVectorPolicy, physicsEquivalencePolicy]
+    : [physicsSolutionPolicy, physicsVectorPolicy, physicsEquivalencePolicy]
   ).join('\n');
 }
 

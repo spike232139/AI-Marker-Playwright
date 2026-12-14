@@ -260,5 +260,16 @@ ${checklist}
   }
   const lintWarnings = value.rubric.trim() ? lintGeneratedRubric(draftBody, { step, scoringMethod }) : [];
   const mergedWarnings = [...new Set([...value.warnings, ...lintWarnings])];
-  return { question: value.question, answer: value.answer, rubric: value.rubric ? value.rubric+`\n${solutionGradingPolicy({subject,taskType,strictness:mode,useCustomPrompt:!!input.useCustomPrompt||mode==='custom',scoringMethod})}\n得分步长为${step}分；各项给分与扣分均遵守此步长。` : '', warnings: mergedWarnings };
+  const rubric = value.rubric ? value.rubric+`\n${solutionGradingPolicy({subject,taskType,strictness:mode,useCustomPrompt:!!input.useCustomPrompt||mode==='custom',scoringMethod})}\n得分步长为${step}分；各项给分与扣分均遵守此步长。` : '';
+  const rubricItems = hasStructuredItems ? {
+    version: 1,
+    sourceText: rubric,
+    items: value.items.map((item, index) => ({
+      id: `rubric-item-${index + 1}`,
+      label: item.label.trim(),
+      maxScore: item.maxScore,
+      criteria: item.criteria.trim()
+    }))
+  } : undefined;
+  return { question: value.question, answer: value.answer, rubric, warnings: mergedWarnings, ...(rubricItems ? {rubricItems} : {}) };
 }

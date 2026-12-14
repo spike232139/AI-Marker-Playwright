@@ -206,11 +206,23 @@ test('UI incremental polish: metrics chips, row badges, mobile 6-col table, cali
   assert.equal(await page.locator('#grading').getAttribute('class').then(value => value.includes('is-running')), true);
   assert.equal(await page.locator('#launchChecklist').isVisible(), false);
   assert.equal(await page.locator('#taskSummary').isVisible(), false);
+  assert.equal(await page.locator('.task-tabs [data-tab="presets"]').isDisabled(), true);
+  assert.equal(await page.locator('.task-tabs [data-tab="workflows"]').isDisabled(), true);
+  assert.equal(await page.locator('aside [data-tab="models"]').isDisabled(), true);
+  assert.equal(await page.locator('.task-tabs [data-tab="history"]').isDisabled(), false);
+  await page.locator('.task-tabs [data-tab="presets"]').evaluate(button => button.onclick());
+  assert.equal(await page.locator('#grading').isVisible(), true);
+  assert.equal(await page.locator('#presets').isVisible(), false);
   assert.equal(await page.locator('#openRubricGenerator').isDisabled(), true);
   assert.equal(await page.locator('#presetSelect').isDisabled(), true);
   assert.equal(await page.locator('#providerSelect').isDisabled(), true);
   assert.equal(await page.locator('#editProvider').isDisabled(), true);
   assert.equal(await page.locator('#adaptWebsite').isDisabled(), true);
+  assert.equal(await page.locator('#pause').isDisabled(), false);
+  assert.equal(await page.locator('#stopReview').isDisabled(), false);
+  assert.equal(await page.locator('#addWorkspace').isDisabled(), false);
+  assert.equal(await page.locator('#renameWorkspace').isDisabled(), false);
+  assert.equal(await page.locator('#deleteWorkspace').isDisabled(), true);
 
   // Check #resultAlertBanner displays both formatWarning and gradingIssues
   assert.equal(await page.locator('#resultAlertBanner').isVisible(), true);

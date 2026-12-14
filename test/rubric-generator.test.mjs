@@ -93,6 +93,14 @@ test('结构化小题分值必须与模型返回项目逐项匹配',async()=>{
   assert.match(prompt,/第（1）问：2分\n第（2）问：2分/);
   assert.doesNotMatch(prompt,/旧版说明/);
   assert.match(result.rubric,/^第（1）问：满分2分\n答案正确得2分。\n\n第（2）问：满分2分\n结果正确得2分。/);
+  assert.equal(result.rubricItems.version,1);
+  assert.equal(result.rubricItems.sourceText,result.rubric);
+  assert.deepEqual(result.rubricItems.items.map(({id,label,maxScore,criteria})=>({id,label,maxScore,criteria})),[
+    {id:'rubric-item-1',label:'第（1）问',maxScore:2,criteria:'答案正确得2分。'},
+    {id:'rubric-item-2',label:'第（2）问',maxScore:2,criteria:'结果正确得2分。'}
+  ]);
+  const saved={rubric:result.rubric,rubricItems:result.rubricItems,scoring:{maxScore:4,roundStep:1}};
+  assert.deepEqual(scoringItemSchema(saved).map(item=>item.id),['rubric-item-1','rubric-item-2']);
 
   await assert.rejects(generateRubric(settings,input,async()=>JSON.stringify({question:'题目',answer:'答案',rubric:'',items:[
     {label:'第（1）问',maxScore:3,criteria:'答案正确得3分。'},
@@ -311,12 +319,10 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   assert.equal(await page.locator('#rubricSubject option').count(),10);
   await page.locator('#rubricSubject').selectOption('geography');
   assert.doesNotMatch(await page.locator('#rubricPolicySummary').innerText(),/过程足以支持结论/);
-  await page.locator('#rubricQuickRuleChoices button').filter({hasText:'空间分布与地理特征描述'}).click();
-  assert.match(await page.locator('#rubricTeacherNotes').inputValue(),/总体特征/);
-  assert.equal(await page.locator('#rubricQuickRuleChoices button').filter({hasText:'空间分布与地理特征描述'}).getAttribute('aria-pressed'),'true');
-  await page.locator('#rubricTeacherNotes').fill(`${await page.locator('#rubricTeacherNotes').inputValue()}\n教师保留说明`);
+  assert.equal(await page.locator('.rubric-quick-rules').count(),0);
+  await page.locator('#rubricTeacherNotes').fill('只按图表中的实际数据比较，不推断未给出的成因。');
   await page.locator('#rubricSubject').selectOption('english');
-  assert.equal(await page.locator('#rubricTeacherNotes').inputValue(),'教师保留说明');
+  assert.equal(await page.locator('#rubricTeacherNotes').inputValue(),'只按图表中的实际数据比较，不推断未给出的成因。');
   await page.locator('#rubricTeacherNotes').fill('');
   for(const [subject,entry] of Object.entries(rubricSubjects)){
     await page.locator('#rubricSubject').selectOption(subject);
@@ -425,6 +431,9 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   assert.equal(saved.rubricGeneration.subject,'physics');
   assert.equal(saved.rubricGeneration.scoreAllocation,'第一空2分，第二空2分，忽略图片原分值');
   assert.deepEqual(saved.rubricGeneration.scoreAllocationItems,allocation);
+  assert.equal(saved.rubricItems.version,1);
+  assert.equal(saved.rubricItems.sourceText,saved.rubric.text || saved.rubric);
+  assert.deepEqual(scoringItemSchema(saved).map(item=>item.id),['rubric-item-1','rubric-item-2']);
   assert.equal(saved.question.text,'教师题目');
   assert.equal(saved.answer.text,'识别答案');
   await page.reload();await page.locator('[data-tab=presets]').click();
@@ -445,6 +454,9 @@ test('图片经已有接口生成草稿，预览回填后保存并保留原始�
   // 已有评分标准时修改宽严程度：取消恢复原值且不触发 dirty；保留现有标准提示不一致；立即打开重新生成
   await page.locator('#rubric').fill('第一问：满分4分\n已保存的严格模板。\n学科：物理。\n评分口径：严格；给分方式为按要点／步骤给分。');
   await page.locator('#savePreset').click();await page.waitForFunction(()=>document.querySelector('#dirtyBadge').hidden);
+  const edited=JSON.parse(fs.readFileSync(path.join(root,'config.json'),'utf8')).presets[cfg.active];
+  assert.equal(edited.rubricItems,undefined);
+  assert.deepEqual(scoringItemSchema(edited).map(item=>item.label),['第一问']);
   await page.locator('#gradingStrictness').selectOption('lenient');
   assert.equal(await page.locator('#strictnessMismatchDialog').isVisible(),true);
   await page.locator('#cancelStrictnessChange').click();
@@ -557,7 +569,7 @@ test('调试网址同步、空录制提示和保存不清空阅卷方案草稿',
  assert.equal(await page.locator('#adaptName').inputValue(),'测试阅卷网站');
 });
 
-test('快捷规则标签可组合、写入补充要求并随方案保存', {timeout:30000}, async t=>{
+test('题型快捷目录已移除，自由补充要求仍进入生成并随方案保存', {timeout:30000}, async t=>{
   let receivedInput=null;
   const fixture=http.createServer(async(req,res)=>{
     let body='';for await(const chunk of req)body+=chunk;
@@ -581,33 +593,31 @@ test('快捷规则标签可组合、写入补充要求并随方案保存', {time
   await page.locator('#question').fill('电路实验题');await page.locator('#answer').fill('正确测量');
   await page.locator('#openRubricGenerator').click();
   assert.equal(await page.locator('#rubricTaskType').count(),0);
-  assert.equal(await page.locator('#rubricQuickRuleChoices button').count(),0);
+  assert.equal(await page.locator('.rubric-quick-rules').count(),0);
   await page.locator('#rubricSubject').selectOption('physics');
-  await page.locator('#rubricQuickRuleChoices button').filter({hasText:'电路与实验探究'}).click();
-  await page.locator('#rubricQuickRuleChoices button').filter({hasText:'电磁学计算'}).click();
-  const notes=await page.locator('#rubricTeacherNotes').inputValue();
-  assert.match(notes,/实验核对读数估读/);
-  assert.match(notes,/受力与感应方向/);
+  const notes='本题只按题目给出的电表量程和分度值核对读数，不自行增加误差扣分。';
+  await page.locator('#rubricTeacherNotes').fill(notes);
   const preview=await page.locator('#rubricRequirements').inputValue();
   assert.match(preview,/本题补充要求（教师填写）/);
-  assert.match(preview,/实验核对读数估读/);
+  assert.match(preview,/本题只按题目给出的电表量程和分度值核对读数/);
   assert.doesNotMatch(preview,/刹车区间的充分证据示例/);
   await page.locator('#rubricMaxScore').fill('4');
   await page.locator('#generateRubric').click();
   await page.locator('#rubricDraft').waitFor({state:'visible'});
   assert.equal(receivedInput.taskType,undefined);
-  assert.match(receivedInput.messages[0].content[0].text,/受力与感应方向/);
+  assert.match(receivedInput.messages[0].content[0].text,/本题只按题目给出的电表量程和分度值核对读数/);
   await page.locator('#applyGeneratedRubric').click();
   await page.locator('#savePreset').click();
   await page.waitForFunction(()=>document.querySelector('#dirtyBadge').hidden);
   const saved=JSON.parse(fs.readFileSync(path.join(root,'config.json'),'utf8')).presets[cfg.active];
   assert.equal(saved.rubricGeneration.taskType,'');
-  assert.match(saved.rubricGeneration.notes,/受力与感应方向/);
+  assert.equal(saved.rubricGeneration.notes,notes);
   assert.doesNotMatch(saved.rubric.text || saved.rubric,/题型细分：/);
   await page.reload();await page.locator('[data-tab=presets]').click();
   await page.locator('#openRubricGenerator').click();
   assert.equal(await page.locator('#rubricTaskType').count(),0);
-  assert.equal(await page.locator('#rubricQuickRuleChoices button[aria-pressed="true"]').count(),2);
+  assert.equal(await page.locator('.rubric-quick-rules').count(),0);
+  assert.equal(await page.locator('#rubricTeacherNotes').inputValue(),notes);
   await page.locator('#closeRubricGenerator').click();
   await page.locator('#rubric').fill('第一问：满分4分\n按翻译采分点给分。\n学科：语文。\n题型细分：文言文翻译。\n评分口径：正常；给分方式为按要点／步骤给分。');
   await page.locator('#openRubricGenerator').click();

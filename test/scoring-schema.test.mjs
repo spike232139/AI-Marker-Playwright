@@ -16,6 +16,21 @@ test('评分标准固定编号对齐改名结果，拒绝漏项重复未知及�
   assert.equal(scoringItemSchema({...cfg,rubric:'①第（1）问：2分。'}).length,0);
 });
 
+test('结构化评分标准优先作为数据源，正文修改后回退旧解析',()=>{
+  const rubric='复杂标签α：满分2分\n按标准答案给分。\n\n推导步骤：满分2分\n步骤正确得分。';
+  const cfg={rubric,scoring:{maxScore:4,roundStep:1},rubricItems:{version:1,sourceText:rubric,items:[
+    {id:'rubric-item-alpha',label:'复杂标签α',maxScore:2,criteria:'按标准答案给分。'},
+    {id:'rubric-item-derivation',label:'推导步骤',maxScore:2,criteria:'步骤正确得分。'}
+  ]}};
+  assert.deepEqual(scoringItemSchema(cfg),[
+    {id:'rubric-item-alpha',label:'复杂标签α',maxScore:2,criteria:'按标准答案给分。'},
+    {id:'rubric-item-derivation',label:'推导步骤',maxScore:2,criteria:'步骤正确得分。'}
+  ]);
+  const edited={...cfg,rubric:`${rubric}\n教师补充说明。`};
+  assert.deepEqual(scoringItemSchema(edited).map(item=>item.label),['复杂标签α','推导步骤']);
+  assert.throws(()=>scoringItemSchema({...cfg,rubricItems:{...cfg.rubricItems,items:[...cfg.rubricItems.items,{id:'extra',label:'额外项',maxScore:1,criteria:'额外规则。'}]}}),/结构化评分标准无效/);
+});
+
 test('真实全对全错标准标题生成统一编号，题号描述匹配且不掩盖分数分歧',()=>{
   const cfg={answer:'fixture',rubric:'一、第（1）问：只能给0分或2分\n\n2分：正确。\n0分：错误。\n二、第（2）问：只能给0分或2分\n三、第（3）问：只能给0分或2分\n四、第（4）问：只能给0分或2分',scoring:{maxScore:8}};
   const schema=scoringItemSchema(cfg);assert.equal(schema.length,4);

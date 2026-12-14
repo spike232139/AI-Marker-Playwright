@@ -8,7 +8,7 @@ import { withGradingIssueWarnings } from '../src/grading-issues.mjs';
 import { Runner } from '../src/runner.mjs';
 
 const studentAnswer='以行进方向为正，v0=54km/h=15m/s，a=-6m/s²。x1=v0t+1/2at²=12m；v(2)=v0+at=3m/s；刹车时间15/6=2.5s<3s，已刹停，第3s位移3²/(2×6)=0.75m。';
-const config={workflowId:'w',answer:'12m；3m/s；0.75m',rubric:'第（1）问：满分3分\n第（2）问：满分3分\n第（3）问：满分4分\n学科：物理。\n评分口径：严格；给分方式为按要点／步骤给分。',scoring:{strictness:'lenient',maxScore:10,units:[]}};
+const config={workflowId:'w',answer:'12m；3m/s；0.75m',rubric:'第（1）问：满分3分\n第（2）问：满分3分\n第（3）问：满分4分\n学科：物理。\n题型细分：力学／运动学计算。\n评分口径：严格；给分方式为按要点／步骤给分。',scoring:{strictness:'lenient',maxScore:10,units:[]}};
 const response=(last=3,reason='结果正确，但未清晰说明位移区间，按严格核对扣1分过程分。')=>({gradingMode:'lenient',score:6+last,studentAnswer,comment:reason,subScores:[],scoringDetails:[{label:'第（1）问',score:3,maxScore:3,reason:'计算正确'},{label:'第（2）问',score:3,maxScore:3,reason:'计算正确'},{label:'第（3）问',score:last,maxScore:4,reason}]});
 
 async function mockGrade(t,replies,{budget=6,dual=false,strictness='lenient'}={}){
