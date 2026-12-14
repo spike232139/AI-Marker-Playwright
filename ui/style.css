@@ -210,7 +210,7 @@ aside nav button[data-tab="models"]{text-align:left}
 .text-button{padding:4px 0!important;border:0!important;background:transparent!important;color:var(--brand)!important;font-size:11px}
 .small{padding:5px 9px!important;font-size:11px!important}
 .file-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer}
-.file-button input{display:none}
+.file-button input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
 .empty{
   display:flex;align-items:center;justify-content:center;
   min-height:150px;width:100%;padding:24px 14px;
@@ -258,7 +258,7 @@ input,textarea,select{
 textarea{display:block;min-height:96px;padding:10px 12px;line-height:1.8;resize:vertical}
 input::placeholder,textarea::placeholder{color:var(--faint);opacity:1}
 input:not([type=checkbox]):not([type=radio]):not([type=file]):hover,textarea:hover,select:hover{border-color:#b5c8bc}
-input:focus,textarea:focus,select:focus{outline:none;border-color:#5fa17f;box-shadow:0 0 0 3px rgba(46,133,97,.13)}
+input:focus,textarea:focus,select:focus{border-color:#5fa17f;box-shadow:0 0 0 3px rgba(46,133,97,.13)}
 input:disabled,textarea:disabled,select:disabled{background:var(--surface-3);color:var(--faint);border-color:var(--line);cursor:not-allowed}
 textarea[readonly],input[readonly]{background:var(--surface-2);color:var(--ink-2)}
 input[type=number]{font-variant-numeric:tabular-nums}
@@ -397,11 +397,11 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 .shortcut-hint{margin:2px 0 0;color:var(--faint);font-size:11px;text-align:right}
 .image-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .image-zoom-label{min-width:44px;text-align:center;font-size:12px;font-variant-numeric:tabular-nums;color:var(--ink-2);font-weight:600}
-.image-stage{display:flex;align-items:center;justify-content:center;min-height:50vh;max-height:calc(94vh - 64px);overflow:auto;padding:16px;background:var(--surface-2)}
+.image-stage{display:block;min-height:50vh;max-height:calc(94vh - 64px);overflow:auto;padding:16px;background:var(--surface-2);text-align:left}
 
 #imageDialog{width:min(1100px,96vw);max-height:94vh;padding:0}
 #imageDialog .image-dialog-heading{background:var(--surface)}
-#largeImage{display:block;max-width:100%;max-height:calc(94vh - 96px);margin:0 auto;object-fit:contain;transform-origin:center center;transition:transform .14s ease}
+#largeImage{display:block;max-width:none;max-height:none;margin:0;object-fit:contain;transform-origin:top left;transition:transform .14s ease}
 
 /* ---------- 5. 阅卷方案 ---------- */
 #presets{max-width:var(--content)}
@@ -629,8 +629,8 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 #resultEmpty{min-height:220px}
 #resultPanel{display:flex;flex-direction:column;gap:12px;padding:0}
 #resultPanel[hidden]{display:none}
-#scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin:0}
-#scores>label{padding:9px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);font-size:10px}
+#scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:0}
+#scores .score-input-row{padding:9px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);font-size:10px}
 #scores input{min-height:38px;margin-top:4px;color:var(--brand-strong);font-size:17px;font-weight:650;text-align:center;background:var(--surface)}
 .score-total{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 13px;border:1px solid var(--brand-line);border-radius:var(--radius-sm);background:var(--brand-soft)}
 .score-total span{color:var(--ink-3);font-size:11px;font-weight:600}
@@ -740,8 +740,11 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
 #historyRows tr.history-filled{background:var(--surface-2)}
 #historyRows tr.history-submitted{color:var(--faint);background:var(--surface)}
 #historyRows tr.history-submitted td{color:var(--faint)}
+#historyRows tr.history-submitted.history-conflict{background:#fcf7ff}
+#historyRows tr.history-submitted.history-conflict td:nth-child(3){color:#76509a;font-weight:650}
 #historyRows tr.history-submitted:hover{background:var(--surface-2)}
 #historyRows tr.history-submitted td:nth-child(3){font-weight:400}
+#historyRows tr.history-submitted.history-conflict td:nth-child(3){font-weight:650}
 .arbitration-badge,.alert-badge,.corrected-badge,.duration-badge{display:inline-block;margin-left:4px;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
 .arbitration-badge{border:1px solid #e2d5f0;background:#f5effb;color:#76509a}
 .alert-badge{border:1px solid var(--warning-line);background:var(--warning-soft);color:var(--warning)}
@@ -1026,6 +1029,7 @@ dialog .footer-actions{margin:0;padding:14px 20px;border-top:1px solid var(--lin
   #historyRows tr.history-pending{border-color:var(--warning-line);background:var(--warning-soft)!important}
   #historyRows tr.history-conflict{border-color:#e2d5f0;background:#fcf8ff!important}
   #historyRows tr.history-submitted{opacity:.8}
+  #historyRows tr.history-submitted.history-conflict{background:#fcf8ff!important}
   #historyRows td{display:flex;justify-content:space-between;gap:10px;padding:4px 0;border:0;color:var(--ink-2)}
   #historyRows td::before{flex:none;color:var(--faint);font-size:10px}
   #historyRows td:nth-child(1)::before{content:"时间"}

@@ -121,7 +121,7 @@ export function createAdaptationUI({getConfig,api,action,notice,refresh,markDirt
     const group=current();if(!group || group.templateId)return;
     const id=group.id;
     $('deleteWebsiteMessage').textContent=`删除“${group.name}”？仅删除网站适配配置，阅卷方案和历史保留。`;
-    deleteDialog.showModal();
+    deleteDialog.returnValue='';deleteDialog.showModal();
     deleteDialog.addEventListener('close',()=>{if(deleteDialog.returnValue!=='delete')return;run(async()=>{
       const result=await api('/api/adaptation',{action:'delete',id});
       getConfig().adaptationGroups=result.groups;selected=null;render();
