@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { auditGradingResult, gradingPolicyIssues, policyRetryPrompt } from '../src/grading-policy-audit.mjs';
+import { parseResult, promptFor } from '../src/domain.mjs';
 import { grade } from '../src/models.mjs';
+import { generateRubric } from '../src/rubric-generator.mjs';
 import { Runner } from '../src/runner.mjs';
 import { summarizeTaskMetrics } from '../src/task-metrics.mjs';
 
@@ -57,6 +59,92 @@ test('B1: explicit strict deductions are caught in multiple phrasings, but exemp
     ),
     []
   );
+});
+
+test('结构化标准审计核对评分详情ID、分值与细则原文',()=>{
+  const rubric='方法：满分2分\n方法正确给2分。\n\n结果：满分2分\n结果正确给2分。';
+  const config={...baseConfig,rubric,scoring:{strictness:'normal',maxScore:4,roundStep:1,units:[]},rubricItems:{version:1,sourceText:rubric,items:[
+    {id:'rubric-item-1',label:'方法',maxScore:2,criteria:'方法正确给2分。'},
+    {id:'rubric-item-2',label:'结果',maxScore:2,criteria:'结果正确给2分。'}
+  ]}};
+  const result={score:3,comment:'总分3分。',scoringDetails:[
+    {id:'rubric-item-1',label:'方法',maxScore:2,criteria:'方法正确给2分。',score:2,reason:'方法正确，得2分。'},
+    {id:'rubric-item-2',label:'结果',maxScore:2,criteria:'结果正确给2分。',score:1,reason:'结果尚不完整，本项实得1分。'}
+  ]};
+  assert.deepEqual(auditGradingResult(config,result).consistencyIssues,[]);
+
+  const altered=structuredClone(result);
+  altered.scoringDetails[0].criteria='模型改写的细则';
+  const audit=auditGradingResult(config,altered);
+  assert.ok(audit.consistencyIssues.some(issue=>/rubric-item-1评分细则与标准不一致/u.test(issue)));
+  const retry=policyRetryPrompt({system:'固定系统指令',user:'当前评分请求'},config,altered,audit.issues);
+  assert.match(retry.user,/criteria只采用当前标准中的原文/u);
+});
+
+test('结构化标准归一化前的差异仍能审计，旧文本标准不采信模型细则', () => {
+  const rubric = '推导：满分2分\n推导正确给2分。';
+  const item = { id: 'rubric-item-1', label: '推导', maxScore: 2, criteria: '推导正确给2分。' };
+  const config = { rubric, scoring: { maxScore: 2 }, rubricItems: { version: 1, sourceText: rubric, items: [item] } };
+  const parse = (settings, detail) => parseResult(JSON.stringify({ score: 2, scoringDetails: [{ ...detail, score: 2, reason: '推导正确。' }] }), settings);
+  for (const [change, issue] of [
+    [{ id: undefined }, /编号/], [{ label: '结论' }, /名称/], [{ maxScore: 3 }, /满分/], [{ criteria: '只看结论' }, /评分细则/]
+  ]) {
+    const parsed = parse(config, { ...item, ...change });
+    const [detail] = parsed.scoringDetails;
+    assert.equal(detail.criteria, item.criteria);
+    assert.equal(detail.label, item.label);
+    assert.equal(detail.maxScore, item.maxScore);
+    assert.equal(detail.id, item.id);
+    assert.match(auditGradingResult(config, parsed).consistencyIssues.join(''), issue);
+  }
+  const edited = { ...config, rubric: `${rubric}\n教师补充说明。` };
+  const legacy = parse(edited, { label: '推导', maxScore: 2, criteria: '只看结论' });
+  assert.equal(legacy.scoringDetails[0].criteria, undefined);
+  assert.doesNotMatch(promptFor(edited), /criteria/);
+  assert.deepEqual(auditGradingResult(edited, legacy).issues, []);
+});
+
+test('生成标准经模型评分后核验原始冲突，重试或仲裁通过才清除警告', async context => {
+  const generated = await generateRubric({ providers: { fixture: {} } }, {
+    version: 2, provider: 'fixture', model: 'offline', subject: 'mathematics', strictness: 'normal',
+    scoringMethod: 'points', question: '计算', answer: '2', maxScore: 2
+  }, async () => JSON.stringify({ question: '计算', answer: '2', items: [{ label: '结果', maxScore: 2, criteria: '结果为2得2分。' }] }));
+  const config = { ...generated, workflowId: 'w', scoring: { maxScore: 2, units: [{ label: '总分', maxScore: 2 }] } };
+  const entry = model => ({ provider: 'fixture', model });
+  const settings = { providers: { fixture: { endpoint: 'http://127.0.0.1:1/v1', apiKey: 'fixture' } }, workflows: { w: { model: entry('primary') } } };
+  const requests = [];
+  let recover = true;
+  context.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const request = JSON.parse(init.body);
+    requests.push(request);
+    const detail = { id: 'rubric-item-1', label: '结果', maxScore: 2, score: 2, reason: '结果为2，得2分。' };
+    if (request.model === 'primary' && (!recover || requests.length === 1)) detail.criteria = '任意结果得2分。';
+    const reply = makeResult({ gradingMode: 'normal', score: 2, details: [detail] });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(reply) } }] });
+  });
+
+  const verified = await grade(config, settings, []);
+  assert.equal(requests.length, 2);
+  assert.match(JSON.stringify(requests[1].messages), /按当前结构化评分标准|与当前结构化评分标准/);
+  assert.equal(verified.policyVerification.status, 'verified');
+  assert.match(verified.policyVerification.previous.policyWarning, /评分细则与标准不一致/);
+  assert.equal(verified.formatWarning, undefined);
+  assert.equal(verified.scoringDetails[0].criteria, '结果为2得2分。');
+
+  requests.length = 0;
+  recover = false;
+  const unresolved = await grade(config, settings, []);
+  assert.equal(requests.length, 2);
+  assert.equal(unresolved.policyVerification.status, 'unresolved');
+  assert.match(unresolved.formatWarning, /评分细则与标准不一致.*人工核对/);
+  assert.equal(unresolved.scoringDetails[0].criteria, '结果为2得2分。');
+
+  settings.workflows.w.dualEval = { enabled: true, questionType: 'objective', secondary: entry('secondary'), arbitration: entry('arbitration') };
+  const arbitrated = await grade(config, settings, []);
+  assert.equal(arbitrated.dualEval.result, 'arbitration');
+  assert.match(arbitrated.dualEval.a.policyWarning, /评分细则与标准不一致/);
+  assert.equal(arbitrated.formatWarning, undefined);
+  assert.equal(arbitrated.scoringDetails[0].criteria, '结果为2得2分。');
 });
 
 test('B4: humanities and holistic over-strict reference-wording deductions trigger while substantive exemptions pass', () => {

@@ -254,7 +254,8 @@ test('humanities isolation, 3-tier answers/holistic policies, scoped physics exa
     }
   }
 
-  assert.match(solutionGradingPolicy({ subject: 'physics', scoringMethod: 'points' }), /刹车区间的充分证据示例/);
+  assert.doesNotMatch(solutionGradingPolicy({ subject: 'physics', scoringMethod: 'points' }), /刹车区间的充分证据示例/);
+  assert.match(solutionGradingPolicy({ subject: 'physics', taskType: 'mechanics_calc', scoringMethod: 'points' }), /刹车区间的充分证据示例/);
   assert.doesNotMatch(solutionGradingPolicy({ subject: 'physics', scoringMethod: 'answers' }), /刹车区间的充分证据示例/);
   assert.doesNotMatch(solutionGradingPolicy({ subject: 'physics', scoringMethod: 'holistic' }), /刹车区间的充分证据示例/);
 
@@ -389,9 +390,11 @@ test('subjectTaskTypes integrate across generation, persistence, grading dedupli
   const mechanics = solutionGradingPolicy({ subject: 'physics', taskType: 'mechanics_calc', scoringMethod: 'points' });
   const electricity = solutionGradingPolicy({ subject: 'physics', taskType: 'electricity_exp', scoringMethod: 'points' });
   const graph = solutionGradingPolicy({ subject: 'physics', taskType: 'graph_analysis', scoringMethod: 'points' });
+  const generalPhysics = solutionGradingPolicy({ subject: 'physics', scoringMethod: 'points' });
   assert.match(mechanics, /刹车区间的充分证据示例/);
   assert.doesNotMatch(electricity, /刹车区间的充分证据示例/);
   assert.doesNotMatch(graph, /刹车区间的充分证据示例/);
+  assert.doesNotMatch(generalPhysics, /刹车区间的充分证据示例/);
   assert.match(electricity, /器材替代方案/);
   assert.match(graph, /斜率、截距与围成面积/);
 

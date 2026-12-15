@@ -25,6 +25,25 @@ function response() {
 }
 const parse = value => parseResult(JSON.stringify(value), config);
 
+test('结构化细则进入评分提示并由评分标准覆盖模型回传的伪造细则',()=>{
+  const rubric='第一问：满分2分\n列式正确得2分。\n\n第二问：满分2分\n结果正确得2分。';
+  const settings={answer:'参考答案',rubric,scoring:{maxScore:4,roundStep:1,units:[{label:'总分',maxScore:4}]},rubricItems:{version:1,sourceText:rubric,items:[
+    {id:'rubric-item-1',label:'第一问',maxScore:2,criteria:'列式正确得2分。'},
+    {id:'rubric-item-2',label:'第二问',maxScore:2,criteria:'结果正确得2分。'}
+  ]}};
+  const prompt=promptFor(settings);
+  assert.match(prompt,/列式正确得2分/u);
+  assert.match(prompt,/reason须依据对应criteria说明/u);
+  const example=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+  assert.equal(Object.hasOwn(example.scoringDetails[0],'criteria'),false);
+  const result=parseResult(JSON.stringify({score:3,studentAnswer:'作答',comment:'总分3分。',subScores:[{label:'总分',score:3}],scoringDetails:[
+    {id:'rubric-item-1',label:'第一问',maxScore:2,criteria:'模型伪造细则',studentAnswer:'列式',reason:'列式正确，得2分。',deductions:[],score:2},
+    {id:'rubric-item-2',label:'第二问',maxScore:2,criteria:'模型伪造细则',studentAnswer:'结果错',reason:'结果错误，得1分。',deductions:[],score:1}
+  ]}),settings);
+  assert.deepEqual(result.scoringDetails.map(item=>item.criteria),['列式正确得2分。','结果正确得2分。']);
+  assert.deepEqual(result.scoringDetails.map(item=>item.id),['rubric-item-1','rubric-item-2']);
+});
+
 test('complete maxima allow total repair without a fixed rubric schema', () => {
   const result = parse(response());
   assert.equal(result.score, 6);

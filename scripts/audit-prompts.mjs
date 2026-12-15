@@ -131,13 +131,8 @@ for (const subject of subjects) {
       }
 
       if (subject === 'physics') {
-        if (scoringMethod === 'answers' || scoringMethod === 'holistic') {
-          assert.ok(!generationPrompt.includes('刹车区间的充分证据示例'), `${subject}/${strictness}/${scoringMethod} 不应混入运动学刹车案例`);
-          assert.ok(!gradingPrompt.includes('刹车区间的充分证据示例'), `${subject}/${strictness}/${scoringMethod} 阅卷不应混入运动学刹车案例`);
-        } else {
-          assert.ok(generationPrompt.includes('刹车区间的充分证据示例'), `${subject}/${strictness}/${scoringMethod} 缺少物理解答题示范`);
-          assert.ok(gradingPrompt.includes('刹车区间的充分证据示例'), `${subject}/${strictness}/${scoringMethod} 阅卷缺少物理解答题示范`);
-        }
+        assert.ok(!generationPrompt.includes('刹车区间的充分证据示例'), `${subject}/${strictness}/${scoringMethod} 通用提示不应假定为力学运动学题`);
+        assert.ok(!gradingPrompt.includes('刹车区间的充分证据示例'), `${subject}/${strictness}/${scoringMethod} 通用阅卷提示不应假定为力学运动学题`);
       }
 
       // Check subject boundary presence and absence of cross-subject leakage.
@@ -222,7 +217,7 @@ for (const subject of subjects) {
       assert.ok(!gradingPrompt.includes(subjectReviewRules[other][0]), `${subject}/${taskType} 阅卷泄漏 ${other}`);
     }
     if (subject === 'physics') {
-      if (taskType === 'electricity_exp' || taskType === 'graph_analysis') {
+      if (entry.excludeBraking) {
         assert.ok(!generationPrompt.includes('刹车区间的充分证据示例'), `${subject}/${taskType} 不应混入运动学刹车案例`);
         assert.ok(!gradingPrompt.includes('刹车区间的充分证据示例'), `${subject}/${taskType} 阅卷不应混入运动学刹车案例`);
       } else {
