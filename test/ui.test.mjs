@@ -196,7 +196,11 @@ test('可视化配置、评分改分、填分、暂停、历史和来源校验',
   const exportDir=path.join(root,'data','exports');
   const saved=fs.readdirSync(exportDir).find(f=>f.endsWith('.csv'));assert.ok(saved);
   assert.match(fs.readFileSync(path.join(exportDir,saved),'utf8'),/学生编号/);
-  await page.locator('#historyFilter').selectOption('paused');await page.waitForFunction(()=>document.querySelectorAll('#historyRows tr').length===1);await page.locator('#historySearch').fill('模拟');await page.waitForFunction(()=>document.querySelectorAll('#historyRows tr').length===1);
+  await page.locator('#historyFilter').selectOption('paused');await page.waitForFunction(()=>document.querySelectorAll('#historyRows tr').length===1);
+  const historyRowBeforeSearch=await page.locator('#historyRows tr').elementHandle();
+  const searchedHistory=page.waitForResponse(response=>{const url=new URL(response.url());return url.pathname==='/api/history'&&url.searchParams.get('state')==='paused'&&url.searchParams.get('search')==='模拟';});
+  await page.locator('#historySearch').fill('模拟');await searchedHistory;
+  await page.waitForFunction(row=>!row.isConnected,historyRowBeforeSearch);assert.equal(await page.locator('#historyRows tr').count(),1);
   await page.locator('[data-tab=presets]').click();await page.locator('#detectUnits').click();await page.waitForFunction(()=>document.querySelectorAll('.unit-row').length===1);assert.equal(await page.locator('[data-unit=maxScore]').inputValue(),'4');await page.locator('[data-unit=roundStep]').fill('0.5');await page.locator('#savePreset').click();await page.waitForFunction(()=>document.querySelector('#dirtyBadge').hidden);assert.equal(JSON.parse(fs.readFileSync(path.join(root,'config.json'),'utf8')).presets['我的方案'].scoring.units[0].roundStep,0.5);
   assert.equal(await page.locator('#presetSelect').isVisible(),false);assert.equal(await page.locator('#workflowSelect').isVisible(),false);assert.equal(await page.locator('#bind').isVisible(),false);
   // Fresh empty configuration gives an actionable visible message, not a silent stop.
