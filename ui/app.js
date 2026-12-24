@@ -21,6 +21,14 @@ const saveSections = {
   presets: {statusId:'presetSaveStatus', savedMessage:'方案已保存'},
   workflows: {statusId:'workflowSaveStatus', savedMessage:'评分设置已保存'}
 };
+const saveControls = {
+  savePreset: {section:'presets', selectId:'presetSelect'},
+  saveWorkflow: {section:'workflows', selectId:'workflowSelect'},
+  saveProvider: {section:'models', selectId:'providerSelect'},
+  savePlatform: {section:'presets', selectId:'presetSelect'},
+  saveMode: {section:'grading'}
+};
+const pendingSaves = new Map();
 const continuations = {
   nextScoringSettings: {section:'presets', saveHandler:'savePreset', tab:'workflows'},
   nextStartGrading: {section:'workflows', saveHandler:'saveWorkflow', tab:'grading'}
@@ -75,11 +83,21 @@ async function action(fn, queue = false) {
   }
 }
 async function drainPendingActions() {
+  if (pendingAction) {
+    const next = pendingAction;
+    pendingAction = null;
+    return action(next);
+  }
   // Save the current task before processing queued workspace or tab changes.
   if (pendingContinuation !== null) {
     const next = pendingContinuation;
     pendingContinuation = null;
     if (next.workspace === workspace) return action(handlers[next.id]);
+  }
+  if (pendingSaves.size) {
+    const [id, next] = pendingSaves.entries().next().value;
+    pendingSaves.delete(id);
+    return action(() => performSave(next, true));
   }
   if (pendingWorkspace !== null) {
     const next = pendingWorkspace;
@@ -90,11 +108,6 @@ async function drainPendingActions() {
     const next = pendingTab;
     pendingTab = null;
     return action(() => showTab(next));
-  }
-  if (pendingAction) {
-    const next = pendingAction;
-    pendingAction = null;
-    return action(next);
   }
   await poll();
 }
@@ -414,6 +427,7 @@ document.querySelectorAll('[data-provider-template]').forEach(button=>button.onc
 }));
 async function showTab(tab){
   if((state?.running||state?.starting||state?.review)&&['presets','workflows','models'].includes(tab)){notice('当前任务正在阅卷或等待确认评分，配置入口暂时锁定');return false;}
+  if(currentTab==='history'&&tab!=='history'){clearTimeout(historySearchTimer);historySearchTimer=null;}
   currentTab=tab;document.querySelector('.task-tabs').hidden=false;document.querySelectorAll('.tab').forEach(el=>el.hidden=el.id!==currentTab);document.querySelectorAll('[data-tab]').forEach(el=>el.classList.toggle('active',el.dataset.tab===currentTab));$('title').textContent=labels[currentTab];$('eyebrow').textContent=`工作台 / ${labels[currentTab]}`;if(currentTab==='history')await renderHistory();return true;
 }
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>{if(busy){pendingTab=button.dataset.tab;return;}action(()=>showTab(button.dataset.tab));});
@@ -436,6 +450,26 @@ function requestContinuation(id) {
     return;
   }
   return action(handlers[id]);
+}
+async function performSave(request, refreshState = false) {
+  if (refreshState) {state=await api('/api/state');renderState();}
+  const {selectId} = saveControls[request.id];
+  if (request.workspace !== workspace || selectId && request.selection !== $(selectId).value) throw Error('保存目标已切换，请核对当前设置后重新保存');
+  if (switching) throw Error('正在切换任务，请稍候再保存');
+  if (state?.running || state?.starting || state?.review) throw Error('请先暂停当前阅卷任务后再修改保存');
+  return handlers[request.id]();
+}
+function requestSave(id) {
+  if (switching) {notice('正在切换任务，请稍候再保存');return;}
+  const {section,selectId} = saveControls[id];
+  const request = {id,workspace,selection:selectId ? $(selectId).value : null};
+  if (busy) {
+    pendingSaves.set(id,request);
+    setSaveStatus(section,'正在完成当前操作，随后保存当前修改');
+    notice('当前操作完成后将保存修改');
+    return;
+  }
+  return action(() => performSave(request));
 }
 const handlers={
   ...Object.fromEntries(Object.keys(continuations).map(id => [id, () => saveAndContinue(id)])),
@@ -479,7 +513,7 @@ const handlers={
     } finally {button.disabled=false;if(!button.textContent.startsWith('已保存 '))button.textContent=label;}
   }
 };
-for(const [id,fn] of Object.entries(handlers)) $(id).onclick=()=>Object.hasOwn(continuations,id)?requestContinuation(id):action(fn,id==='pause');
+for(const [id,fn] of Object.entries(handlers)) $(id).onclick=()=>Object.hasOwn(continuations,id)?requestContinuation(id):Object.hasOwn(saveControls,id)?requestSave(id):action(fn,id==='pause');
 for(const [id,decision] of [['fill','fill'],['submit','submit'],['stopReview','stop']]) $(id).onclick=()=>action(async()=>{const scores=[...document.querySelectorAll('[data-score]')].map(input=>input.value.trim()===''?NaN:Number(input.value));if(decision!=='stop'&&scores.some(s=>!Number.isFinite(s)))throw Error('请填写有效分数，不能留空');const res=await api('/api/review',{decision,...(decision!=='stop'?{scores,comment:$('comment').value}:{}),recordId:state.record?.id,reason:$('correction').value,saveAsCalibrationRule:!!$('saveCorrectionRule')?.checked});if(res.calibrationNotes!==undefined&&state.record?.presetName&&config.presets[state.record.presetName]){config.presets[state.record.presetName].calibrationNotes=res.calibrationNotes;if($('presetSelect').value===state.record.presetName)enhancements.preset();}}, true);
 for(const [id,outcome] of [['resolveYes','submitted'],['resolveNo','not-submitted']]) $(id).onclick=()=>action(async()=>{const message=selectedRecord?.state==='filled'&&outcome==='not-submitted'?'请确认已在网站核实这份答卷尚未提交。确认后允许下次重新评分并填入新分数，但不会自动提交。':'请确认已在阅卷网站核对这份记录的实际提交状态。';if(!confirm(message))return;const note=$('resolutionNote')?.value.trim().slice(0,500)||'';await api('/api/resolve',{id:selectedRecord.id,outcome,note});await renderHistory();$('historyDetail').hidden=true;$('historyDialog').close();});
 $('presetSelect').onchange=()=>{if(dirty.has('presets')&&!confirm('放弃当前方案未保存修改？')){$('presetSelect').value=config.active;return;}dirty.delete('presets');$('dirtyBadge').hidden=!dirty.size;renderPreset();};
@@ -507,7 +541,7 @@ $('workspaceSelect').onchange=()=>requestWorkspace($('workspaceSelect').value);
 $('addWorkspace').onclick=()=>action(async()=>{const result=await api('/api/workspaces',{});await refreshWorkspaces();const switched=await switchWorkspace(result.id);if(!switched){await api('/api/workspaces',{action:'delete',id:result.id});await refreshWorkspaces();return;}const name=await workspaceDialog();if(name!==null){if(!name)throw Error('任务名称不能为空');await api('/api/workspace-name',{name});config.workspaceName=name;await refreshWorkspaces();}notice('新任务已创建。请打开它的阅卷浏览器登录，并进入要批改的题目页。',true);});
 $('pauseAll').onclick=()=>action(async()=>{await refreshWorkspaces();await Promise.all(workspaces.map(w=>api('/api/pause',{},w.id)));notice('已向所有任务发送暂停指令',true);}, true);
 const enhancements=createEnhancements({getConfig:()=>config,save,action,markDirty,renderPreset,renderUnits,renderProvider,renderWorkflow,getSnapshot:()=>state.snapshot,api,refreshSettings:renderSettings,notice});
-$('historySearch').oninput=()=>{clearTimeout(historySearchTimer);historySearchTimer=setTimeout(()=>action(()=>{historyPage=1;return renderHistory();}),180);};$('historyFilter').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('arbitrationFilter').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('historyPageSize').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('historyPrev').onclick=()=>action(()=>{historyPage=Math.max(1,historyPage-1);return renderHistory();});$('historyNext').onclick=()=>action(()=>{historyPage++;return renderHistory();});
+$('historySearch').oninput=()=>{clearTimeout(historySearchTimer);const requestedWorkspace=workspace;historySearchTimer=setTimeout(()=>{historySearchTimer=null;if(currentTab!=='history'||requestedWorkspace!==workspace||switching)return;action(()=>{historyPage=1;return renderHistory();});},180);};$('historyFilter').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('arbitrationFilter').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('historyPageSize').onchange=()=>action(()=>{historyPage=1;return renderHistory();});$('historyPrev').onclick=()=>action(()=>{historyPage=Math.max(1,historyPage-1);return renderHistory();});$('historyNext').onclick=()=>action(()=>{historyPage++;return renderHistory();});
 async function workspaceDialog(deleting=false) {
   const current=workspaces.find(w=>w.id===workspace),dialog=$('workspaceDialog');
   $('workspaceDialogTitle').textContent=deleting?'删除任务':'重命名任务';
