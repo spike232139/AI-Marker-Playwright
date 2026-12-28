@@ -22,7 +22,7 @@ export function normalizeBenchmarkCase(item, index = 0) {
   const presetName = item?.presetName || item?.preset || '默认方案';
   const result = item?.result || null;
   const originalResult = item?.originalResult || null;
-  const corrected = Boolean(item?.correctionReason || item?.corrected || originalResult);
+  const corrected = Boolean(isMeaningfulCorrectionReason(item?.correctionReason) || item?.corrected || originalResult);
 
   const modelScore = finiteNumber(item?.modelScore)
     ?? finiteNumber(originalResult?.score)
@@ -60,7 +60,7 @@ export function evaluateRecords(records = [], options = {}) {
 
   const metrics = summarizeTaskMetrics(filtered);
   const cases = filtered.map((item, idx) => normalizeBenchmarkCase(item, idx));
-  const hasExplicitDataset = cases.some(c => c.hasExplicitExpected);
+  const hasExplicitDataset = options.explicitExpectedOnly === true || cases.some(c => c.hasExplicitExpected);
 
   const paired = cases.filter(c => {
     if (hasExplicitDataset && !c.hasExplicitExpected) return false;
@@ -206,9 +206,9 @@ function loadImagesForReplay(item, baseDir = '') {
   const files = Array.isArray(item?.imageFiles) ? item.imageFiles : [];
   const loaded = [];
   for (const entry of files) {
-    if (!entry) continue;
+    if (typeof entry !== 'string' || !entry) throw Error(`回放用例 ${item?.id || '未命名'} 的答卷图片路径无效`);
     const file = baseDir && !path.isAbsolute(entry) ? path.join(baseDir, entry) : entry;
-    if (!fs.existsSync(file)) continue;
+    if (!fs.existsSync(file)) throw Error(`回放用例 ${item?.id || '未命名'} 的答卷图片不存在：${file}`);
     const buffer = fs.readFileSync(file);
     loaded.push(`data:${detectImageMime(buffer)};base64,${buffer.toString('base64')}`);
   }
@@ -247,10 +247,7 @@ export async function replayBenchmark({
     }
     const images = loadImagesForReplay(item, baseDir);
     if (!images.length) throw Error(`回放用例 ${item?.id || i + 1} 没有可读取的答卷图片`);
-    const expectedScore = finiteNumber(item?.expectedScore)
-      ?? (Boolean(item?.originalResult || item?.corrected || isMeaningfulCorrectionReason(item?.correctionReason) || item?.state === 'submitted')
-        ? finiteNumber(item?.result?.score)
-        : undefined);
+    const expectedScore = normalizeBenchmarkCase(item).humanScore;
     const baseId = item?.id || `replay-${i + 1}`;
     for (let run = 0; run < runs; run++) {
       const rawResult = await gradeFn(targetConfig, settings, images, signal);
@@ -270,6 +267,7 @@ export async function replayBenchmark({
   }
 
   return evaluateRecords(replayed, {
+    explicitExpectedOnly: true,
     preset: preset || undefined,
     config,
     configsByPreset: settings?.presets

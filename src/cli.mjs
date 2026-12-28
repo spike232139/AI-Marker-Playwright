@@ -11,13 +11,46 @@ import { Runner } from './runner.mjs';
 import { exportHistory } from './export.mjs';
 import { validateResult } from './domain.mjs';
 import { blackRatio } from './blank.mjs';
-import { listModels } from './models.mjs';
+import { listModels, modelListEndpoint } from './models.mjs';
 import { resolveRecord } from './record-resolution.mjs';
 
 const [command = 'help', ...args] = process.argv.slice(2);
 const root = fileURLToPath(new URL('..', import.meta.url));
-const configFile = path.resolve(args[0] || 'config.json');
-const dataDir = path.join(root, 'data');
+const runtimeRoot = process.env.AI_MARKER_DATA_ROOT ? path.resolve(process.env.AI_MARKER_DATA_ROOT) : root;
+const defaultConfigPath = process.env.AI_MARKER_DATA_ROOT
+  ? path.join(runtimeRoot, 'config.json')
+  : 'config.json';
+const configFile = path.resolve(args[0] || defaultConfigPath);
+const dataDir = path.join(runtimeRoot, 'data');
+function sharedProvidersPathFor(configPath) {
+  const configDirectory = path.dirname(configPath);
+  const localProviders = path.join(configDirectory, 'shared-providers.json');
+  if (fs.existsSync(localProviders)) return localProviders;
+
+  const sessionsDirectory = path.dirname(configDirectory);
+  if (path.basename(sessionsDirectory) === 'sessions') {
+    const workspaceProviders = path.join(path.dirname(sessionsDirectory), 'shared-providers.json');
+    if (fs.existsSync(workspaceProviders)) return workspaceProviders;
+  }
+
+  return null;
+}
+function loadCliSettings(configPath) {
+  const settings = loadSettings(configPath);
+  const sharedProvidersPath = sharedProvidersPathFor(configPath);
+  if (!sharedProvidersPath) return { settings, sharedProvidersPath: null };
+
+  const sharedProviders = JSON.parse(fs.readFileSync(sharedProvidersPath, 'utf8'));
+  if (!sharedProviders || typeof sharedProviders !== 'object' || Array.isArray(sharedProviders)) {
+    throw Error('共享模型接口配置无效');
+  }
+  return { settings: { ...settings, providers: sharedProviders }, sharedProvidersPath };
+}
+function writeJsonAtomic(targetPath, value) {
+  const temporaryPath = `${targetPath}.${process.pid}.tmp`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2));
+  fs.renameSync(temporaryPath, targetPath);
+}
 const help = `阅卷工作台
   npm run tool -- login [配置文件]        打开专用浏览器，手动登录
   npm run tool -- diagnose [配置文件]     只读检查阅卷区域
@@ -31,12 +64,31 @@ const help = `阅卷工作台
 async function main() {
   if (command === 'help') { console.log(help); return; }
   if (command === 'models') {
-    const settings = loadSettings(configFile), provider = settings.providers[args[1]];
+    const { settings, sharedProvidersPath } = loadCliSettings(configFile), provider = settings.providers[args[1]];
     if (!provider) throw Error('供应商不存在');
     provider.models = await listModels(provider);
-    const tmpFile = `${configFile}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(settings, null, 2));
-    fs.renameSync(tmpFile, configFile);
+    const requestSettings = candidate => JSON.stringify({
+      endpoint: modelListEndpoint(candidate),
+      protocol: candidate.protocol,
+      apiKey: candidate.apiKey || process.env[candidate.apiKeyEnv || ''] || ''
+    });
+    if (sharedProvidersPath) {
+      const latestProviders = JSON.parse(fs.readFileSync(sharedProvidersPath, 'utf8'));
+      const currentProvider = latestProviders[args[1]];
+      if (!currentProvider || requestSettings(currentProvider) !== requestSettings(provider)) {
+        throw Error('接口已变化，请重新获取目录');
+      }
+      currentProvider.models = provider.models;
+      writeJsonAtomic(sharedProvidersPath, latestProviders);
+    } else {
+      const latestSettings = loadSettings(configFile);
+      const currentProvider = latestSettings.providers[args[1]];
+      if (!currentProvider || requestSettings(currentProvider) !== requestSettings(provider)) {
+        throw Error('接口已变化，请重新获取目录');
+      }
+      currentProvider.models = provider.models;
+      writeJsonAtomic(configFile, latestSettings);
+    }
     console.log(`保存${provider.models.length}个模型ID，视觉能力需另行验证。`); return;
   }
   if (command === 'blank') {
@@ -64,8 +116,8 @@ async function main() {
     } finally { store.close(); } return;
   }
   if (!['login', 'diagnose', 'run'].includes(command)) throw Error(help);
-  const settings = loadSettings(configFile);
-  const context = await launchPersistentBrowser(path.join(root, 'browser-profile'), { headless: settings.browser?.headless ?? false, viewport: null });
+  const { settings } = loadCliSettings(configFile);
+  const context = await launchPersistentBrowser(path.join(runtimeRoot, 'browser-profile'), { headless: settings.browser?.headless ?? false, viewport: null });
   const page = context.pages()[0] || await context.newPage();
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const store = new Store(dataDir);

@@ -72,7 +72,11 @@ test('单总分框客观双阅逐项比较，任意分歧或缺失必须仲裁',
   const manual=await grade(config,settings,[],new AbortController().signal);
   assert.deepEqual(calls,['A']);assert.equal(manual.recognitionDecision,undefined);
   settings.workflows.w.dualEval.enabled=true;settings.workflows.w.dualEval.questionType='subjective';settings.workflows.w.dualEval.threshold=2;
-  calls=[];replies={A:response([1,3]),B:response([3,3]),C:response([2,3])};
+  calls=[];replies={
+    A:{...response([1,3]),scoringDetails:undefined},
+    B:{...response([3,3]),scoringDetails:undefined},
+    C:{...response([2,3]),scoringDetails:undefined}
+  };
   const withinThreshold=await grade(config,settings,[],new AbortController().signal);
   assert.equal(withinThreshold.dualEval.result,'average');assert.equal(withinThreshold.score,5);assert.equal(calls.includes('C'),false);
   calls=[];replies={
@@ -81,10 +85,55 @@ test('单总分框客观双阅逐项比较，任意分歧或缺失必须仲裁',
     C:response([2,3])
   };
   const differentlyLabeled=await grade(config,settings,[],new AbortController().signal);
-  assert.equal(differentlyLabeled.dualEval.result,'average');
+  assert.equal(differentlyLabeled.dualEval.result,'arbitration');
   assert.deepEqual(differentlyLabeled.scoringDetails.map(item=>item.score),[2,3]);
-  assert.deepEqual(differentlyLabeled.scoringDetails.map(item=>item.label),['（1）列式及定义域','（1）基本不等式求最小值']);
+  assert.deepEqual(differentlyLabeled.scoringDetails.map(item=>item.label),['part-1','part-2']);
+  assert.ok(calls.includes('C'));
   calls=[];replies.B=response([4,4]);
   const outsideThreshold=await grade(config,settings,[],new AbortController().signal);
   assert.equal(outsideThreshold.dualEval.result,'arbitration');assert.equal(outsideThreshold.score,5);assert.ok(calls.includes('C'));
+
+  const freeform = (details, score) => ({
+    ...response([score]),
+    score,
+    subScores: [{ label: '12', score }],
+    scoringDetails: details.map(detail => ({
+      ...detail,
+      studentAnswer: 'fixture',
+      reason: `${detail.label}依据作答给${detail.score}分`,
+      deductions: []
+    }))
+  });
+  calls=[];replies={
+    A:freeform([
+      {label:'内容',maxScore:4,score:4},
+      {label:'表达',maxScore:6,score:4}
+    ],8),
+    B:freeform([
+      {label:'表达',maxScore:6,score:6},
+      {label:'内容',maxScore:4,score:2}
+    ],8),
+    C:freeform([
+      {label:'内容',maxScore:4,score:4},
+      {label:'表达',maxScore:6,score:3}
+    ],7)
+  };
+  const reordered=await grade(config,settings,[],new AbortController().signal);
+  assert.equal(reordered.dualEval.result,'average');
+  assert.equal(reordered.score,8);
+  assert.deepEqual(reordered.scoringDetails.map(item=>({label:item.label,maxScore:item.maxScore,score:item.score})),[
+    {label:'内容',maxScore:4,score:3},
+    {label:'表达',maxScore:6,score:5}
+  ]);
+  assert.deepEqual(calls,['A','B']);
+
+  replies.B=freeform([
+    {label:'表达',maxScore:5,score:5},
+    {label:'内容',maxScore:5,score:3}
+  ],8);
+  calls=[];
+  const mismatchedMaxima=await grade(config,settings,[],new AbortController().signal);
+  assert.equal(mismatchedMaxima.dualEval.result,'arbitration');
+  assert.equal(mismatchedMaxima.score,7);
+  assert.deepEqual(calls,['A','B','C']);
 });

@@ -13,6 +13,77 @@ import { exportHistory } from '../src/export.mjs';
 import { createApp } from '../src/server.mjs';
 import { launchBrowser } from '../src/browser.mjs';
 
+test('summarizeTaskMetrics counts legacy recognition arbitration once per record', () => {
+  const records = [
+    { result: { dualEval: { result: 'consensus' } } },
+    { result: { recognitionArbitration: { model: 'legacy-arbiter' } } },
+    { result: { dualEval: { result: 'arbitration' }, recognitionArbitration: { model: 'legacy-arbiter' } } },
+    { result: { score: 8 }, originalResult: { recognitionArbitration: { model: 'legacy-arbiter' } } },
+    { originalResult: { dualEval: { result: 'arbitration' } } },
+    {
+      result: { dualEval: { result: 'consensus' }, recognitionArbitration: { model: 'legacy-arbiter' } },
+      originalResult: { dualEval: { result: 'arbitration' }, recognitionArbitration: { model: 'legacy-arbiter' } }
+    },
+    { result: { score: 8 } },
+    { result: { recognitionArbitration: false }, originalResult: { recognitionArbitration: null } }
+  ];
+
+  const metrics = summarizeTaskMetrics(records);
+  assert.deepEqual(metrics.dualEval, { total: 6, arbitrated: 5, arbitrationRate: 0.8333 });
+  assert.equal(metrics.byPreset[0].arbitratedCount, 5);
+  for (const record of records.slice(0, 6)) {
+    assert.equal(summarizeTaskMetrics([record]).dualEval.total, 1);
+  }
+});
+
+test('summarizeTaskMetrics uses actual duration extrema when every model call failed or was cancelled', () => {
+  const scenarios = [
+    {
+      entries: [{ status: 'failed', durationMs: 100 }, { status: 'failed', durationMs: 900 }],
+      expected: { calls: 2, completedCount: 0, failedCount: 2, totalDurationMs: 1000, avgDurationMs: 500, minDurationMs: 100, maxDurationMs: 900 }
+    },
+    {
+      entries: [{ status: 'cancelled', durationMs: 0 }, { status: 'cancelled', durationMs: 1200 }],
+      expected: { calls: 2, completedCount: 0, failedCount: 0, totalDurationMs: 1200, avgDurationMs: 600, minDurationMs: 0, maxDurationMs: 1200 }
+    },
+    {
+      entries: [{ status: 'failed', durationMs: 100 }, { status: 'cancelled', durationMs: 900 }],
+      expected: { calls: 2, completedCount: 0, failedCount: 1, totalDurationMs: 1000, avgDurationMs: 500, minDurationMs: 100, maxDurationMs: 900 }
+    }
+  ];
+
+  for (const { entries, expected } of scenarios) {
+    const models = entries.map(entry => ({ provider: 'fixture', model: 'model-a', ...entry }));
+    const metrics = summarizeTaskMetrics([{ timing: { models } }]);
+    assert.deepEqual(metrics.timing.byModel, [{ key: 'fixture / model-a', provider: 'fixture', model: 'model-a', ...expected }]);
+  }
+});
+
+test('summarizeTaskMetrics keeps successful duration averages and extrema when model calls also fail or cancel', () => {
+  const models = [
+    { status: 'completed', durationMs: 400 },
+    { status: 'completed', durationMs: 600 },
+    { status: 'failed', durationMs: 100 },
+    { status: 'failed', durationMs: 900 },
+    { status: 'cancelled', durationMs: 0 },
+    { status: 'cancelled', durationMs: 1200 }
+  ].map(entry => ({ provider: 'fixture', model: 'model-a', ...entry }));
+
+  const metrics = summarizeTaskMetrics([{ timing: { models } }]);
+  assert.deepEqual(metrics.timing.byModel, [{
+    key: 'fixture / model-a',
+    provider: 'fixture',
+    model: 'model-a',
+    calls: 6,
+    completedCount: 2,
+    failedCount: 2,
+    totalDurationMs: 3200,
+    avgDurationMs: 500,
+    minDurationMs: 400,
+    maxDurationMs: 600
+  }]);
+});
+
 function makeValidPayload(score, gradingMode = 'normal') {
   const deducted = 10 - score;
   return {

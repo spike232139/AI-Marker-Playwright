@@ -9,7 +9,7 @@ import { requestModel, resetModelCapabilityCache } from '../src/models.mjs';
 import { auditGradingResult } from '../src/grading-policy-audit.mjs';
 import { selectFewShotCorrections } from '../src/correction-feedback.mjs';
 import { buildGoldenSet, configHash } from '../scripts/build-golden-set.mjs';
-import { evaluateRecords, compareBenchmarkReports } from '../scripts/eval-benchmark.mjs';
+import { evaluateRecords, compareBenchmarkReports, replayBenchmark } from '../scripts/eval-benchmark.mjs';
 
 const config = {
   question: 'Q', answer: 'x=2',
@@ -220,4 +220,90 @@ test('golden set freezes confirmed records and benchmark computes retry, stabili
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('benchmark replay excludes unreviewed scores from accuracy while retaining stability', async () => {
+  const replayConfig = { ...config, scoring: { maxScore: 4, roundStep: 1, units: [] } };
+  const gradeFn = async () => ({ score: 4, subScores: [] });
+  const images = ['data:image/png;base64,QQ=='];
+  for (const state of ['paused', 'submitted']) {
+    const report = await replayBenchmark({
+      records: [{ id: state, state, mode: 'unattended', config: replayConfig, images, result: { score: 1 } }],
+      gradeFn,
+      repeat: 2
+    });
+    assert.equal(report.totalRecords, 2);
+    assert.equal(report.accuracy.count, 0);
+    assert.equal(report.accuracy.exactMatchRate, null);
+    assert.equal(report.accuracy.mae, null);
+    assert.equal(report.stability.identicalScoreRate, 1);
+    assert.ok(report.groups.every(group => group.exactMatchRate === null));
+  }
+
+  const records = [
+    { id: 'manual', state: 'submitted', mode: 'trial', result: { score: 1 } },
+    { id: 'corrected', state: 'paused', mode: 'unattended', originalResult: { score: 1 }, result: { score: 0 } },
+    { id: 'explicit', expectedScore: 0 },
+    { id: 'unreviewed', state: 'submitted', mode: 'unattended', result: { score: 4 } }
+  ].map(record => ({ ...record, config: replayConfig, images }));
+  const report = await replayBenchmark({ records, gradeFn });
+  assert.equal(report.accuracy.count, 3);
+  assert.equal(report.accuracy.exactMatches, 0);
+  assert.equal(report.accuracy.mae, 3.6667);
+});
+
+test('history and replay accuracy require evidence beyond a placeholder correction reason', async () => {
+  const records = [
+    { correctionReason: '教师在界面修改' },
+    { correctionReason: ' 教师修改评分依据 ' },
+    { correctionReason: '   ' },
+    { correctionReason: '有效简写应给分' },
+    { correctionReason: '教师在界面修改', originalResult: { score: 2 } },
+    { corrected: true }
+  ].map((record, index) => ({
+    id: String(index), state: 'submitted', mode: 'unattended', result: { score: 1 },
+    config: { ...config, scoring: { maxScore: 4, units: [] } },
+    images: ['data:image/png;base64,QQ=='], ...record
+  }));
+  const history = evaluateRecords(records);
+  const replay = await replayBenchmark({ records, gradeFn: async () => ({ score: 4, subScores: [] }) });
+  assert.equal(history.accuracy.count, 3);
+  assert.equal(history.accuracy.exactMatches, 2);
+  assert.equal(replay.accuracy.count, 3);
+  assert.deepEqual(replay.topDiscrepancies.map(item => item.id), ['3', '4', '5']);
+});
+
+test('benchmark replay requires every archived answer image and preserves image order', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'marker-replay-images-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const first = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const second = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  fs.writeFileSync(path.join(root, 'first.bin'), first);
+  fs.writeFileSync(path.join(root, 'second.bin'), second);
+  const replayConfig = { ...config, scoring: { maxScore: 4, units: [] } };
+  const item = { id: 'two-pages', config: replayConfig, expectedScore: 4 };
+  let calls = 0;
+  const gradeFn = async (_config, _settings, images) => {
+    calls++;
+    assert.deepEqual(images, [
+      `data:image/png;base64,${first.toString('base64')}`,
+      `data:image/jpeg;base64,${second.toString('base64')}`
+    ]);
+    return { score: 4, subScores: [] };
+  };
+  for (const missing of ['missing.bin', '']) {
+    await assert.rejects(replayBenchmark({
+      records: [{ ...item, imageFiles: ['first.bin', missing] }],
+      baseDir: root,
+      gradeFn
+    }), /回放用例.*图片/);
+    assert.equal(calls, 0);
+  }
+  const report = await replayBenchmark({
+    records: [{ ...item, imageFiles: ['first.bin', 'second.bin'] }],
+    baseDir: root,
+    gradeFn
+  });
+  assert.equal(calls, 1);
+  assert.equal(report.accuracy.exactMatches, 1);
 });

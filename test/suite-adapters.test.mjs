@@ -58,6 +58,30 @@ test('浏览器复用七天和好分数原适配器：图片、评分框、多�
   }
 });
 
+test('提交前评分控件减少时拒绝发送不完整分数', {timeout:30000},async t=>{
+  const browser=await launchBrowser({headless:true});t.after(()=>browser.close());
+  const context=await browser.newContext();await installSuiteAdapters(context);
+  let submissions=0,submittedScores;
+  await context.route('https://yue.haofenshu.com/**',async route=>{
+    if(route.request().method()==='POST') {
+      submissions++;submittedScores=route.request().postDataJSON().scores;
+      return route.fulfill({json:{success:true}});
+    }
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:'<div id="paper">p1</div><div class="images-box"><svg><image class="svg-image" href="https://fixture.test/answer.png"></image></svg></div><div class="score-list"><div class="block-title">第一问</div><input class="score-input" placeholder="满分2分"></div><div class="score-list"><div class="block-title">第二问</div><input class="score-input" placeholder="满分3分"></div><button class="submit-button">提交</button>'});
+  });
+  const page=await context.newPage();await page.goto('https://yue.haofenshu.com/minions/review');
+  await page.locator('button.submit-button').evaluate(button=>button.addEventListener('click',()=>{
+    const scores=[...document.querySelectorAll('input.score-input')].map(input=>Number(input.value));
+    fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paperId:'p1',scores})});
+  }));
+  const platform=new SuitePlatform(page,{platform:{verified:true,paperIdSelector:'#paper',submitResponseUrlPattern:'/submit$',identityRequestField:'paperId',scoresRequestField:'scores'}},'.');
+  const snapshot=await platform.snapshot();await platform.fill(snapshot,[1,2]);
+  await page.locator('input.score-input').nth(1).evaluate(element=>element.remove());
+  const error=await platform.submit(snapshot,[1,2]).then(()=>null,error=>error);
+  assert.equal(submissions,0,`提交了不完整分数 ${JSON.stringify(submittedScores)}`);
+  assert.match(error?.message || '',/提交前分数已变化/);
+});
+
 test('每个原脚本适配器在对应网址可加载，默认不执行给分/提交钩子', {timeout:30000},async t=>{
   const browser=await launchBrowser({headless:true});t.after(()=>browser.close());
   const context=await browser.newContext();await installSuiteAdapters(context);

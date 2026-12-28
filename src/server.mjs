@@ -14,7 +14,7 @@ import { fieldText, validateConfig, validateResult } from './domain.mjs';
 import { exportHistory, enrichStudents } from './export.mjs';
 import { resolveRecord } from './record-resolution.mjs';
 import { chooseExportDirectory } from './export-folder.mjs';
-import { listModels } from './models.mjs';
+import { listModels, modelListEndpoint } from './models.mjs';
 import { generateRubric } from './rubric-generator.mjs';
 import { summarizeCorrections, appendCalibrationRule, isMeaningfulCorrectionReason, MAX_CALIBRATION_NOTES_LENGTH } from './correction-feedback.mjs';
 import { detectImageMime } from './image-optimize.mjs';
@@ -103,7 +103,7 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
   let context, page, platform, runner, pendingReview, timer, runPromise, submissionObserver, topicTracker, opening = false, generation = 0;
   let pickerToken;const adaptationDebug=new AdaptationDebugger(()=>platform);
   const events = [];
-  const note = (message, level = 'info') => { events.unshift({ time: new Date().toISOString(), message, level }); if (events.length > 80) events.pop(); };
+  const note = (message, level = 'info') => { events.unshift({ id: crypto.randomUUID(), time: new Date().toISOString(), message, level }); if (events.length > 80) events.pop(); };
   const originalSave = store.save.bind(store);
   store.save = record => {
     originalSave(record);
@@ -277,7 +277,7 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
         res.writeHead(response.status, Object.fromEntries(['content-type','content-disposition','cache-control','deprecation','warning'].map(k=>[k,response.headers.get(k)]).filter(([,v])=>v))); res.end(Buffer.from(await response.arrayBuffer())); return;
       }
       if (req.method === 'GET') {
-        if (url.pathname === '/api/state') { const { liveRecord, ...publicState } = state; text(res, 200, { ...publicState, adaptationDebug:adaptationDebug.status, events }); return; }
+        if (url.pathname === '/api/state') { const { liveRecord, ...publicState } = state; text(res, 200, { ...publicState, platform:process.platform, adaptationDebug:adaptationDebug.status, events }); return; }
         if (url.pathname === '/api/settings') { text(res, 200, settings()); return; }
         if (url.pathname === '/api/corrections') {
           const cfg = settings();
@@ -307,7 +307,8 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
             arbitrated: url.searchParams.get('arbitrated') === '1',
             corrected: url.searchParams.get('corrected') === '1',
             alerted: url.searchParams.get('alerted') === '1',
-            gradingIssues: url.searchParams.get('gradingIssues') === '1'
+            gradingIssues: url.searchParams.get('gradingIssues') === '1',
+            ...(url.searchParams.has('cursor') ? { cursor: url.searchParams.get('cursor') } : {})
           })); return;
         }
         if (url.pathname === '/api/image') {
@@ -388,7 +389,14 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
           writeJsonAtomic(file, local);
           break;
         }
-        case '/api/import': {const imported=importSettings(input);sanitizeSettings(imported);writeJsonAtomic(sharedProvidersFile,imported.providers);writeSettings(imported);break;}
+        case '/api/import': {
+          if (state.running || state.starting) throw Error('请先暂停阅卷，再修改配置');
+          const imported = importSettings(input);
+          sanitizeSettings(imported);
+          writeJsonAtomic(sharedProvidersFile, imported.providers);
+          writeSettings(imported);
+          break;
+        }
         case '/api/open': await openBrowser(); break;
         case '/api/adaptation': {
           if(state.running||state.starting)throw Error('请先暂停阅卷再调试');
@@ -501,9 +509,15 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
             if (!Array.isArray(input.scores) || input.scores.some(s => typeof s !== 'number' || !Number.isFinite(s))) throw Error('分数无效');
             const cfg = runner.settings.presets[record.presetName], units = cfg.scoring?.units || [];
             if (input.scores.length !== (units.length || 1)) throw Error('分数数量不一致');
-            const edited = { ...record.result, score: input.scores.reduce((s, n) => s + n, 0), subScores: units.map((u, i) => ({ label: u.label, score: input.scores[i] })) };
+            const steps = input.scores.map((_, index) => units[index]?.roundStep || cfg.scoring?.roundStep || 1);
+            if (input.scores.some((score, index) => { const stepUnits = score / steps[index]; return !Number.isFinite(stepUnits) || Math.abs(stepUnits - Math.round(stepUnits)) >= 1e-8; })) throw Error('分数不符合当前评分步长');
+            const calculatedTotal = input.scores.reduce((sum, score) => sum + score, 0);
+            const totalScore = Math.abs(calculatedTotal - record.result.score) <= 1e-8 ? record.result.score : Number(calculatedTotal.toPrecision(15));
+            const edited = { ...record.result, score: totalScore, subScores: units.map((u, i) => ({ ...(record.result.subScores?.[i] || {}), label: u.label, score: input.scores[i] })) };
             validateResult(edited, cfg);
-            if (JSON.stringify(edited.subScores) !== JSON.stringify(record.result.subScores) || edited.score !== record.result.score) { record.originalResult ||= structuredClone(record.result); record.correctionReason = input.reason || '教师在界面修改'; modified = true; }
+            const editedPoints = edited.subScores.map(item => [item?.label, item?.score]);
+            const originalPoints = (record.result.subScores || []).map(item => [item?.label, item?.score]);
+            if (JSON.stringify(editedPoints) !== JSON.stringify(originalPoints) || Math.abs(edited.score - record.result.score) > 1e-8) { record.originalResult ||= structuredClone(record.result); record.correctionReason = input.reason || '教师在界面修改'; modified = true; }
             record.result = edited; store.save(record);
           }
           if(input.comment!==undefined&&input.comment!==record.result.comment){record.originalResult ||= structuredClone(record.result);record.result.comment=input.comment;record.correctionReason=input.reason||'教师修改评分依据';modified=true;store.save(record);}
@@ -559,11 +573,18 @@ export async function createApp({ root = process.env.AI_MARKER_DATA_ROOT || defa
         case '/api/models': {
           if (state.running) throw Error('请先暂停'); const cfg = settings(), provider = cfg.providers[input.name];
           if (!provider) throw Error('供应商不存在');
-          const models=await listModels(provider);
-          const current=JSON.parse(fs.readFileSync(sharedProvidersFile,'utf8'));
-          if(!current[input.name]||current[input.name].endpoint!==provider.endpoint||current[input.name].apiKey!==provider.apiKey)throw Error('接口已变化，请重新获取目录');
-          current[input.name].models=models;
-          writeJsonAtomic(sharedProvidersFile,current); break;
+          const requestSettings = candidate => JSON.stringify({
+            endpoint: modelListEndpoint(candidate),
+            protocol: candidate.protocol || 'chat',
+            apiKey: candidate.apiKey || process.env[candidate.apiKeyEnv || ''] || ''
+          });
+          const requestedSettings = requestSettings(provider);
+          const models = await listModels(provider);
+          const current = JSON.parse(fs.readFileSync(sharedProvidersFile, 'utf8'));
+          if (!current[input.name] || requestSettings(current[input.name]) !== requestedSettings) throw Error('接口已变化，请重新获取目录');
+          current[input.name].models = models;
+          writeJsonAtomic(sharedProvidersFile, current);
+          break;
         }
         default: text(res, 404, { error: '接口不存在' }); return;
       }

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { promptPartsFor, parseResult, validateResult, fieldImages, recognitionWarning } from './domain.mjs';
-import { sameScoringItems } from '../ui/scoring-labels.js';
+import { alignScoringItems, sameScoringItems } from '../ui/scoring-labels.js';
 import { withGradingIssueWarnings } from './grading-issues.mjs';
 import { auditGradingResult, policyRetryPrompt } from './grading-policy-audit.mjs';
 import { activeGradingMode } from '../ui/rubric-prompts.js';
@@ -69,6 +69,23 @@ function isRepairedTotalWarning(warning) {
 
 function withoutRepairedTotalWarning(...warnings) {
   return warnings.flatMap(warning => String(warning || '').split('\n')).filter(warning => warning && !isRepairedTotalWarning(warning)).join('\n') || undefined;
+}
+
+function alignScoringDetails(primary, secondary) {
+  const first = Array.isArray(primary) ? primary : [];
+  const second = Array.isArray(secondary) ? secondary : [];
+  if (!first.length && !second.length) return [];
+  if (!first.length || first.length !== second.length) return null;
+
+  const rows = alignScoringItems(first, second);
+  if (rows.length !== first.length || rows.some(row => row.ambiguous || !row.items[0] || !row.items[1])) return null;
+
+  const paired = new Map(rows.map(row => [row.items[0], row.items[1]]));
+  const aligned = first.map(item => {
+    const match = paired.get(item);
+    return Number.isFinite(item?.maxScore) && Number.isFinite(match?.maxScore) && item.maxScore === match.maxScore ? match : null;
+  });
+  return aligned.every(Boolean) ? aligned : null;
 }
 
 function correctedRetryPrompt(prompt,error) {
@@ -398,13 +415,17 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
   const readingWarning = [a.recognitionWarning, b.recognitionWarning].filter(Boolean).join(' ');
   const diff = Math.abs(a.score - b.score);
   const aItems = items(a), bItems = items(b);
+  const alignedScoringDetails = dual.questionType === 'subjective'
+    ? alignScoringDetails(a.scoringDetails, b.scoringDetails)
+    : undefined;
+  const scoringDetailsNeedArbitration = alignedScoringDetails === null;
   const repairedTotalWarnings = [a.formatWarning, b.formatWarning].filter(isRepairedTotalWarning);
   // A repaired total is a material scoring anomaly. Always send it to the
   // configured arbitrator, even when the two initial scores otherwise agree.
   const repairedTotalNeedsArbitration = repairedTotalWarnings.length > 0;
   const policyNeedsArbitration = Boolean((a.policyWarning || b.policyWarning) && dual.arbitration?.provider && dual.arbitration?.model && budget.remaining > 0);
   const same = a.score === b.score && match(a.subScores || [], b.subScores || []) && aItems.length > 0 && match(aItems, bItems);
-  if (!readingWarning && !repairedTotalNeedsArbitration && !policyNeedsArbitration && (dual.questionType !== 'subjective' ? same : diff <= (dual.threshold ?? 2))) {
+  if (!readingWarning && !repairedTotalNeedsArbitration && !policyNeedsArbitration && !scoringDetailsNeedArbitration && (dual.questionType !== 'subjective' ? same : diff <= (dual.threshold ?? 2))) {
     const mergedAudit = mergePolicyAudits(a.policyAudit, b.policyAudit);
     if (dual.questionType !== 'subjective') return finish({ ...a, ...(mergedAudit ? { policyAudit: mergedAudit } : {}), recognitionWarning: readingWarning, formatWarning: withoutRepairedTotalWarning(a.formatWarning,b.formatWarning), dualEval: { result: 'consensus', a, b } });
     const corroboratesRepair = a.score === b.score && aItems.length > 0 && sameScoringItems(aItems, bItems) && repairedTotalWarnings.length > 0;
@@ -420,10 +441,10 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
     const subScores = canAverageSubScores
       ? aSubs.map((s, i) => ({ ...s, score: (s.score + bSubs[i].score) / 2, comment: [s.comment, bSubs[i].comment].filter(Boolean).join('\n') }))
       : [];
-    const scoringDetails = a.scoringDetails?.length && b.scoringDetails?.length && a.scoringDetails.length === b.scoringDetails.length &&
-      a.scoringDetails.every((item, i) => Number.isFinite(item.score) && Number.isFinite(b.scoringDetails[i]?.score))
+    const scoringDetails = a.scoringDetails?.length && alignedScoringDetails?.length === a.scoringDetails.length &&
+      a.scoringDetails.every((item, i) => Number.isFinite(item.score) && Number.isFinite(alignedScoringDetails[i]?.score))
       ? a.scoringDetails.map((item, i) => {
-          const bItem = b.scoringDetails[i];
+          const bItem = alignedScoringDetails[i];
           const aReason = item.reason || item.comment || '';
           const bReason = bItem.reason || bItem.comment || '';
           const reason = aReason && bReason && aReason.trim() !== bReason.trim()
@@ -449,7 +470,7 @@ async function gradeInternal(config, settings, images, signal, onProgress, contr
     const result = { ...a, ...(mergedAudit ? { policyAudit: mergedAudit } : {}), recognitionWarning: readingWarning, formatWarning: remainingFormatWarnings.join('\n') || undefined, formatNote, score: subScores.length ? subScores.reduce((s, u) => s + u.score, 0) : (a.score + b.score) / 2, subScores, scoringDetails, comment: mergedComment, dualEval: { result: 'average', a, b } };
     return finish(validateResult(result, config));
   }
-  const verdict = await call(dual.arbitration, appendPrompt(dualPrompt, `本次触发原因：${repairedTotalNeedsArbitration ? '模型返回的总分与完整分项合计不一致' : policyNeedsArbitration ? '主评或复评存在未消除的评分自洽或口径冲突' : readingWarning ? '识别存疑' : '评分分歧或评分明细不完整'}。请仅依据原始答卷图片、题目及评分标准独立重新识别和逐项评分，合计你自己的总分，不得平均或推测其他模型评分。`),'仲裁', true);
+  const verdict = await call(dual.arbitration, appendPrompt(dualPrompt, `本次触发原因：${repairedTotalNeedsArbitration ? '模型返回的总分与完整分项合计不一致' : policyNeedsArbitration ? '主评或复评存在未消除的评分自洽或口径冲突' : scoringDetailsNeedArbitration ? '主评与复评的评分明细无法按评分项和满分唯一对应' : readingWarning ? '识别存疑' : '评分分歧或评分明细不完整'}。请仅依据原始答卷图片、题目及评分标准独立重新识别和逐项评分，合计你自己的总分，不得平均或推测其他模型评分。`),'仲裁', true);
   if (needsDetails && !verdict.scoringDetails?.length) {
     const error = Error('客观题仲裁模型未返回逐项评分明细，已停止；不能仅按总分继续');
     error.modelResponse = { model: dual.arbitration.model, rawResponse: verdict.rawResponse }; throw error;

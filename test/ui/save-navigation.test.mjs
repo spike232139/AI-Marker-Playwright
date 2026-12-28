@@ -65,6 +65,31 @@ test('next saves the complete preset, including images, and persists across relo
   assert.equal(await page.locator('#rubric').inputValue(),'下一步保存评分标准');
 });
 
+test('cancelling preset switch keeps the edited preset selected before saving',async t=>{
+  const {root,page,settings}=await fixture(t);
+  const config=settings(),active=config.active;
+  config.presets.X=structuredClone(config.presets[active]);
+  config.presets.Y=structuredClone(config.presets[active]);
+  config.presets.X.question='X 原题目';
+  config.presets.Y.question='Y 原题目';
+  fs.writeFileSync(path.join(root,'config.json'),JSON.stringify(config,null,2));
+  await page.reload();await page.locator('.task-tabs [data-tab="presets"]').click();
+  await page.evaluate(()=>{const select=document.querySelector('#presetSelect');select.value='X';select.dispatchEvent(new Event('change',{bubbles:true}));});
+  assert.equal(await page.locator('#question').inputValue(),'X 原题目');
+  await page.locator('#question').fill('X 未保存修改');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.evaluate(()=>{const select=document.querySelector('#presetSelect');select.value='Y';select.dispatchEvent(new Event('change',{bubbles:true}));});
+  assert.equal(await page.locator('#presetSelect').inputValue(),'X');
+  assert.equal(await page.locator('#question').inputValue(),'X 未保存修改');
+  await page.locator('#savePreset').click();
+  await page.waitForFunction(()=>document.querySelector('#dirtyBadge').hidden);
+  const saved=settings();
+  assert.equal(text(saved.presets.X.question),'X 未保存修改');
+  assert.equal(text(saved.presets.Y.question),'Y 原题目');
+  assert.equal(text(saved.presets[active].question),config.presets[active].question);
+  assert.equal(saved.active,'X');
+});
+
 test('next waits for disk save, shows progress, and saves edits made while the request is pending',async t=>{
   const {page,settings}=await fixture(t),delay=await delayFirstSave(page);
   await page.locator('#rubric').fill('保存请求发出前的标准');

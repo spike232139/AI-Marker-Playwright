@@ -53,17 +53,35 @@ export function verifyCommit(requestBody, json, topic, scores) {
   return { confirmed: true, source: 'zhixue-commitTopic', itemIds: ids, scanRecordId: topic.scanRecordId, scores, result: json.result };
 }
 
-export function trackZhixueTopics(page) {
-  let current = null;
+export function trackZhixueTopics(page, { responseTimeoutMs = 15000 } = {}) {
+  let current = null, closed = false;
   const candidates = new Map();
-  const pending = new Set();
+  const pending = new Map();
   const origins = new WeakMap();
+  const stopped = Promise.withResolvers(), interrupted = Symbol('topic tracker stopped');
+  async function waitForPending(signal) {
+    signal?.throwIfAborted();
+    if (closed) return false;
+    let abort;
+    const waits = [Promise.all([...pending.keys()]), stopped.promise];
+    if (signal) waits.push(new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+    }));
+    try {
+      const result = await Promise.race(waits);
+      signal?.throwIfAborted();
+      return result !== interrupted && !closed;
+    } finally { signal?.removeEventListener('abort', abort); }
+  }
   const handler = response => {
+    if (closed) return;
     const url = new URL(response.url());
     const prefetch = url.pathname === '/marking/marking/personal/preLoadScanrecorddetail/';
     if (!isZhixueApiUrl(url) || (!prefetch && url.pathname !== '/marking/marking/personal/scanrecorddetail/') || response.request().method() !== 'POST') return;
     const promise = (async () => { try {
       const topic = readTopic(await response.json(), prefetch ? 'nextTopicInfo' : 'topicInfo');
+      if (closed) return;
       if (topic) {
         topic.apiOrigin = url.origin;
         try { origins.set(topic, response.request().frame().page()); } catch {}
@@ -74,16 +92,32 @@ export function trackZhixueTopics(page) {
         if (candidates.size > 20) candidates.delete(candidates.keys().next().value);
       }
     } catch {} })();
-    pending.add(promise); promise.finally(() => pending.delete(promise));
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('智学网答卷接口响应正文读取超时，请刷新阅卷页面后重试')), responseTimeoutMs);
+    });
+    const waiting = Promise.race([promise, timeout, stopped.promise]);
+    // Keep timed-out bodies pending until they settle; their identity may conflict with a saved candidate.
+    pending.set(waiting, timer);
+    waiting.catch(() => {});
+    promise.finally(() => { clearTimeout(timer); pending.delete(waiting); });
   };
   page.on('response', handler);
   return {
-    async current() { await Promise.allSettled([...pending]); return current; },
-    async match(imageKeys, markingPaperId, targetPage) {
-      await Promise.allSettled([...pending]);
+    async current(signal) { return await waitForPending(signal) ? current : null; },
+    async match(imageKeys, markingPaperId, targetPage, signal) {
+      if (!await waitForPending(signal)) return null;
       const matches = [...candidates.values()].filter(topic => (!targetPage || origins.get(topic) === targetPage) && matchesTopic(topic, imageKeys, markingPaperId));
       return matches.length === 1 ? matches[0] : null;
     },
-    close() { page.off('response', handler); }
+    close() {
+      closed = true;
+      page.off('response', handler);
+      stopped.resolve(interrupted);
+      for (const timer of pending.values()) clearTimeout(timer);
+      pending.clear();
+      candidates.clear();
+      current = null;
+    }
   };
 }

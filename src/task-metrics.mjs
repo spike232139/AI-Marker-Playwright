@@ -99,7 +99,7 @@ export function summarizeTaskMetrics(records = []) {
     }
 
     const arbitrated = wasArbitrated(record);
-    if (record?.result?.dualEval || record?.originalResult?.dualEval) {
+    if (arbitrated || record?.result?.dualEval || record?.originalResult?.dualEval) {
       dualEvalTotal++;
     }
     if (arbitrated) {
@@ -180,6 +180,8 @@ export function summarizeTaskMetrics(records = []) {
           failedCount: 0,
           totalDurationMs: 0,
           _completedDurationSum: 0,
+          _allMinDurationMs: Infinity,
+          _allMaxDurationMs: 0,
           minDurationMs: Infinity,
           maxDurationMs: 0
         };
@@ -187,6 +189,8 @@ export function summarizeTaskMetrics(records = []) {
       }
       stat.calls++;
       stat.totalDurationMs += m.durationMs;
+      stat._allMinDurationMs = Math.min(stat._allMinDurationMs, m.durationMs);
+      stat._allMaxDurationMs = Math.max(stat._allMaxDurationMs, m.durationMs);
       if (m.status === 'failed') {
         stat.failedCount++;
       } else if (m.status !== 'cancelled') {
@@ -207,14 +211,14 @@ export function summarizeTaskMetrics(records = []) {
     .sort((a, b) => b.total - a.total || a.presetName.localeCompare(b.presetName, 'zh-CN'));
 
   const byModel = [...modelMap.values()]
-    .map(({ _completedDurationSum, minDurationMs, maxDurationMs, ...stat }) => {
+    .map(({ _completedDurationSum, _allMinDurationMs, _allMaxDurationMs, minDurationMs, maxDurationMs, ...stat }) => {
       const denom = stat.completedCount > 0 ? stat.completedCount : stat.calls;
       const num = stat.completedCount > 0 ? _completedDurationSum : stat.totalDurationMs;
       return {
         ...stat,
         avgDurationMs: denom > 0 ? Math.round(num / denom) : 0,
-        minDurationMs: Number.isFinite(minDurationMs) ? minDurationMs : (stat.calls > 0 ? Math.round(stat.totalDurationMs / stat.calls) : 0),
-        maxDurationMs: stat.completedCount > 0 ? maxDurationMs : (stat.calls > 0 ? Math.round(stat.totalDurationMs / stat.calls) : 0)
+        minDurationMs: stat.completedCount > 0 ? minDurationMs : _allMinDurationMs,
+        maxDurationMs: stat.completedCount > 0 ? maxDurationMs : _allMaxDurationMs
       };
     })
     .sort((a, b) => b.calls - a.calls || a.avgDurationMs - b.avgDurationMs);

@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import { launchBrowser } from '../src/browser.mjs';
 import { createApp } from '../src/server.mjs';
 
-test('可视化配置、评分改分、填分、暂停、历史和来源校验', {timeout:60000}, async t => {
+test('可视化配置、评分改分、填分、暂停、历史和来源校验', {timeout:120000}, async t => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'marker-ui-'));
   const image=await sharp({create:{width:200,height:100,channels:3,background:'#fff'}}).png().toBuffer();
   let submits=0;
@@ -22,15 +22,21 @@ test('可视化配置、评分改分、填分、暂停、历史和来源校验',
   const fixtureUrl=`http://127.0.0.1:${fixture.address().port}`;
   const browser=await launchBrowser({headless:true});
   let gradingPage;
-  const app=await createApp({root,browserFactory:async()=>{const context=await browser.newContext();await context.route('https://www.zhixue.com/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><p>网站选择测试页面</p>'}));gradingPage=await context.newPage();return context;},gradeFunction:async()=>({score:2,studentAnswer:'模拟识别内容',comment:'模拟评分依据',subScores:[]})});
+  const chosenExportDirectory=path.join(root,'chosen-export-directory');fs.mkdirSync(chosenExportDirectory);let exportDirectoryPickerCalls=0;
+  const app=await createApp({root,browserFactory:async()=>{const context=await browser.newContext();await context.route('https://www.zhixue.com/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><p>网站选择测试页面</p>'}));gradingPage=await context.newPage();return context;},gradeFunction:async()=>({score:2,studentAnswer:'模拟识别内容',comment:'模拟评分依据',subScores:[]}),exportDirectoryPicker:async()=>{exportDirectoryPickerCalls++;return chosenExportDirectory;}});
   t.after(async()=>{await app.close();await browser.close();await new Promise(resolve=>fixture.close(resolve));});
   const page=await browser.newPage({viewport:{width:1440,height:900}}),errors=[];
   page.setDefaultTimeout(10000);
   page.on('pageerror',error=>errors.push(error.message));
-  await page.route('**/api/export-file*',async route=>{const body=route.request().postDataJSON();assert.equal(body.openFolder,true);assert.equal(body.chooseDirectory,true);await route.continue({postData:JSON.stringify({...body,openFolder:false,chooseDirectory:false})});});
+  await page.route('**/api/export-file*',async route=>{const body=route.request().postDataJSON(),supportsDirectoryPicker=process.platform==='win32';assert.equal(body.openFolder,supportsDirectoryPicker);assert.equal(body.chooseDirectory,supportsDirectoryPicker);await route.continue({postData:JSON.stringify({...body,openFolder:false})});});
   await page.goto(app.url);
   await page.waitForFunction(()=>document.querySelector('#phase').textContent==='待开始');
   assert.equal(await page.title(),'阅卷工作台');
+  await page.evaluate(async()=>{
+    const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    await Promise.all([post('/api/workspace-name',{name:''}),post('/api/provider-delete',{name:'missing-provider'})]);
+  });
+  await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('任务名称不能为空')&&document.querySelector('#notice').textContent.includes('接口不存在'));
   assert.equal((await page.request.get(app.url+'/app.js')).headers()['cache-control'],'no-store');
   const historyModule=await page.request.get(app.url+'/history.js');assert.equal(historyModule.status(),200);assert.equal(historyModule.headers()['cache-control'],'no-store');
   assert.ok(await page.locator('#grading').isVisible());
@@ -154,6 +160,10 @@ test('可视化配置、评分改分、填分、暂停、历史和来源校验',
   await page.waitForFunction(()=>document.querySelector('#dirtyBadge').hidden);
   await page.locator('[data-tab=grading]').click();
   await page.locator('#start').click();await page.waitForFunction(()=>!document.querySelector('#fill').disabled);assert.ok(await page.locator('#submit').isDisabled());
+  assert.equal(app.state.liveRecord.state,'review');
+  app.state.record.result.comment='同一答卷状态下更新的评分依据';app.store.save(app.state.record);
+  assert.equal((await (await page.request.get(`${app.url}/api/state`)).json()).record.result.comment,'同一答卷状态下更新的评分依据');
+  await page.waitForFunction(()=>document.querySelector('#comment').value==='同一答卷状态下更新的评分依据');
   app.state.countdown=5;
   await page.waitForFunction(()=>!document.querySelector('#countdown').hidden);
   await page.locator('#commentEditor > summary').click();
@@ -163,6 +173,7 @@ test('可视化配置、评分改分、填分、暂停、历史和来源校验',
   await page.locator('[data-score]').fill('3');await page.locator('#comment').fill('教师调整评分依据');await page.locator('#correction').fill('测试人工调整');await page.locator('#fill').click();await page.waitForFunction(()=>document.querySelector('#reason').textContent.includes('等待用户在网站提交'));
   assert.equal(await gradingPage.locator('input').inputValue(),'3');assert.equal(submits,0);assert.equal(app.store.records()[0].result.score,3);assert.equal(app.store.records()[0].originalResult.score,2);
   assert.equal(app.store.records()[0].result.comment,'教师调整评分依据');
+  await page.waitForFunction(()=>document.querySelector('#resultDetails').textContent.includes('测试人工调整'));
   await page.locator('#start').click();await page.waitForFunction(()=>document.querySelector('#reason').textContent.includes('历史记录核实'));assert.match(await page.locator('#reason').textContent(),/到历史记录核实/);await page.locator('[data-tab=history]').click();await page.waitForFunction(()=>document.querySelectorAll('#historyRows tr').length===1);await page.locator('#historyRows button').click();assert.equal(await page.locator('#resolveNo').isVisible(),true);assert.match(await page.locator('#resolveNo').textContent(),/允许重跑/);await page.locator('#resolutionNote').fill('已在网站回评列表确认尚未提交');page.once('dialog',dialog=>dialog.accept());await page.locator('#resolveNo').click();await page.waitForFunction(()=>!document.querySelector('#historyDialog').open);assert.equal(app.store.records()[0].state,'resolved-not-submitted');assert.equal(app.store.records()[0].resolutionAudit.at(-1).note,'已在网站回评列表确认尚未提交');
   await page.locator('[data-tab=grading]').click();await page.locator('#start').click();await page.waitForFunction(()=>!document.querySelector('#fill').disabled);await page.locator('#pause').click();await page.waitForFunction(()=>document.querySelector('#phase').textContent==='已暂停');assert.ok(await page.locator('#fill').isDisabled());
   await page.locator('[data-tab=history]').click();await page.waitForFunction(()=>document.querySelectorAll('#historyRows tr').length===2);await page.locator('#historyRows button').first().click();assert.ok(await page.locator('#historyDetail').isVisible());
@@ -189,13 +200,18 @@ test('可视化配置、评分改分、填分、暂停、历史和来源校验',
   app.store.db.prepare("DELETE FROM records WHERE id LIKE 'pagination-%'").run();await page.locator('#historySearch').fill('');await page.waitForFunction(()=>document.querySelectorAll('#historyRows tr').length===2);
   const exported=await page.request.get(`${app.url}/api/export?format=json`);assert.equal(exported.status(),200);assert.equal((await exported.json()).length,2);
   assert.equal(await page.getByRole('link',{name:'CSV',exact:true}).isVisible(),false);
-  await page.locator('#exportMenu > summary').click();
-  await page.getByRole('link',{name:'CSV',exact:true}).click();
-  assert.equal(await page.locator('#exportMenu').evaluate(el=>el.open),false);
-  await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('文件保存在'));
-  const exportDir=path.join(root,'data','exports');
-  const saved=fs.readdirSync(exportDir).find(f=>f.endsWith('.csv'));assert.ok(saved);
-  assert.match(fs.readFileSync(path.join(exportDir,saved),'utf8'),/学生编号/);
+  for(const [format,label] of [['json','JSON'],['csv','CSV'],['html','带图 HTML']]){
+    await page.locator('#exportMenu > summary').click();
+    const response=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/export-file'&&res.request().method()==='POST');
+    await page.getByRole('link',{name:label,exact:true}).click();
+    const result=await response;assert.equal(result.status(),200);const body=await result.json();assert.ok(fs.existsSync(body.path));assert.equal(path.extname(body.path),'.'+format);assert.ok((await page.locator('#notice').textContent()).includes(body.path));
+    assert.equal(await page.locator('#exportMenu').evaluate(el=>el.open),false);
+    await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('文件保存在'));
+  }
+  const exportDir=process.platform==='win32'?chosenExportDirectory:path.join(root,'data','exports');
+  assert.equal(exportDirectoryPickerCalls,process.platform==='win32'?3:0);
+  assert.equal(fs.readdirSync(exportDir).filter(f=>['.json','.csv','.html'].includes(path.extname(f))).length,3);
+  assert.match(fs.readFileSync(path.join(exportDir,fs.readdirSync(exportDir).find(f=>f.endsWith('.csv'))),'utf8'),/学生编号/);
   await page.locator('#historyFilter').selectOption('paused');await page.waitForFunction(()=>document.querySelectorAll('#historyRows tr').length===1);
   const historyRowBeforeSearch=await page.locator('#historyRows tr').elementHandle();
   const searchedHistory=page.waitForResponse(response=>{const url=new URL(response.url());return url.pathname==='/api/history'&&url.searchParams.get('state')==='paused'&&url.searchParams.get('search')==='模拟';});

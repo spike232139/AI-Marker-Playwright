@@ -55,7 +55,7 @@ export class ZhixuePlatform {
   }
   inputSelector() { return this.options.scoreSelector || 'input[name="topicTxt"]:visible, #txt_marking_all:visible'; }
   submitSelector() { return this.options.submitSelector || '#bnt_save, button:has-text("提交分数")'; }
-  async snapshot() {
+  async snapshot(signal) {
     const frame = await this.frame();
     const data = await frame.evaluate(options => {
       const images = [...document.querySelectorAll(options.imageSelector || 'div[name="topicImg"] img, img.enhance-definition-bright')].map(img => ({ url: img.currentSrc || img.src, sourceUrl: window.__aiMarkerImageSources?.get(img.currentSrc || img.src) || img.currentSrc || img.src, ready: img.complete && img.naturalWidth > 0 }));
@@ -69,7 +69,7 @@ export class ZhixuePlatform {
     const legacyTaskId = data.taskId || data.url.replace(/([?&])_t=[^&]+/g, '');
     const taskId = context.examId || context.markingPaperId ? `${context.examId}:${context.markingPaperId}:${legacyTaskId}` : legacyTaskId;
     const imageKeys = data.images.map(i => stableImageKey(i.sourceUrl || i.url));
-    const networkTopic = this.options.identityMode === 'zhixue-network' ? await this.topicTracker?.match(imageKeys, context.markingPaperId, this.page) : null;
+    const networkTopic = this.options.identityMode === 'zhixue-network' ? await this.topicTracker?.match(imageKeys, context.markingPaperId, this.page, signal) : null;
     if (matchesTopic(networkTopic, imageKeys, context.markingPaperId)) {
       data.paperId = networkTopic.scanRecordId;
       return { ...data, taskId, legacyTaskId, pageContext: context, units, imageKeys, networkTopic, builtinAdapter:this.options.builtinAdapter,
@@ -117,20 +117,24 @@ export class ZhixuePlatform {
     return false;
   }
   async ready(previous, signal, requireIdentity = false, allowContinueQuota = false) {
-    const deadline = Date.now() + (this.options.loadTimeoutMs || 20000);
+    const timeoutMs = this.options.loadTimeoutMs || 20000;
+    const deadline = Date.now() + timeoutMs;
+    const deadlineSignal = AbortSignal.timeout(timeoutMs);
+    const snapshotSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
     let lastError;
     while (Date.now() < deadline) {
       signal?.throwIfAborted();
       if (await this.completed()) return null;
       if(allowContinueQuota && await this.continueQuota()){await sleep(200);continue;}
       try {
-        const current = await this.snapshot();
+        const current = await this.snapshot(snapshotSignal);
+        signal?.throwIfAborted();
         if (current.images.length && current.images.every(i => i.ready) && current.units.length && (!previous || current.identity !== previous.identity)) {
           if (!requireIdentity || current.strongIdentity) return current;
           lastError = Error('图片和评分框已加载，但当前答卷编号尚未与图片匹配；请刷新阅卷页面再检查，无需重新测试适配');
         }
-      } catch (e) { lastError = e; }
-      await sleep(200);
+      } catch (e) { signal?.throwIfAborted(); lastError = e; }
+      await sleep(Math.min(200, Math.max(0, deadline - Date.now())));
     }
     throw Error(`页面或下一份答卷未就绪，已暂停：${lastError?.message || '图片未加载或答卷标识未变化'}`);
   }
@@ -139,8 +143,16 @@ export class ZhixuePlatform {
     for (const image of snapshot.images) {
       signal?.throwIfAborted();
       let buffer;
-      if (image.url.startsWith('data:')) buffer = Buffer.from(image.url.split(',')[1], 'base64');
-      else {
+      if (image.url.startsWith('data:')) {
+        try {
+          const response = await fetch(image.url, { signal });
+          buffer = Buffer.from(await response.arrayBuffer());
+        } catch (error) {
+          signal?.throwIfAborted();
+          throw Error('图片数据 URI 无法解码', { cause: error });
+        }
+        if (!buffer.length) throw Error('图片数据 URI 内容为空');
+      } else {
         let error;
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
@@ -170,6 +182,17 @@ export class ZhixuePlatform {
     }
     await this.assertCurrent(snapshot);
   }
+  async readSubmissionBody(response) {
+    let timer;
+    try {
+      return await Promise.race([
+        response.json(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('提交响应正文读取超时')), this.options.submitTimeoutMs || 10000);
+        })
+      ]);
+    } finally { clearTimeout(timer); }
+  }
   async submit(snapshot, scores, { manualTest = false } = {}) {
     if ((!this.options.verified && !(manualTest && this.options.manualSubmissionTest && snapshot.networkTopic)) || (!this.options.paperIdSelector && !snapshot.networkTopic) || !this.options.submitResponseUrlPattern) throw Error('平台尚未完成实测配置，禁止自动提交');
     await this.assertCurrent(snapshot);
@@ -181,11 +204,12 @@ export class ZhixuePlatform {
     if (snapshot.networkTopic) zhixueCommitUrl(snapshot.networkTopic);
     const responsePromise = this.page.waitForResponse(r => r.request().method() === 'POST' &&
       (snapshot.networkTopic ? matchesZhixueCommitUrl(r.url(), snapshot.networkTopic) : new RegExp(this.options.submitResponseUrlPattern).test(r.url())), { timeout: this.options.submitTimeoutMs || 10000 });
+    responsePromise.catch(() => {});
     try {
       await frame.locator(this.submitSelector()).click();
       const response = await responsePromise;
       if (!response.ok()) throw Error(`平台提交HTTP ${response.status()}`);
-      const json = await response.json();
+      const json = await this.readSubmissionBody(response);
       if (snapshot.networkTopic) {
         const request = response.request();
         if (!matchesZhixueCommitUrl(request.url(), snapshot.networkTopic)) throw Error('提交响应地址不匹配');

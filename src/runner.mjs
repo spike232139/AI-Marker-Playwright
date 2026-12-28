@@ -19,10 +19,12 @@ export class Runner {
   pause() { this.controller.abort(Error('用户暂停')); }
   async run() {
     const signal = this.controller.signal;
-    let previous, record, release, buildRecordTiming;
+    let previous, record, release, releaseIdentityClaim, buildRecordTiming;
     try {
       if (this.store.hasStates ? this.store.hasStates(['filling', 'submitting', 'uncertain']) : this.store.records().some(r => ['filling', 'submitting', 'uncertain'].includes(r.state))) throw Error('存在填分或提交状态不明的历史记录；先人工核对，不自动重跑');
       while (!signal.aborted) {
+        record = undefined;
+        buildRecordTiming = undefined;
         const snapshot = await this.platform.ready(previous, signal, this.settings.mode !== 'trial', true);
         if (!snapshot) { this.store.log('completed'); return { count: this.count, completed:true, reason: '本题阅卷完成，请在网站选择留在当前题或切换下一题；切题后核对评分方案再开始。' }; }
         const presetName = this.settings.taskScopedConfig ? this.settings.active : this.settings.bindings?.[snapshot.taskId] || this.settings.active;
@@ -31,12 +33,42 @@ export class Runner {
         if (!config) throw Error('当前任务没有适用方案');
         validateConfig(config);
         if (config.scoring?.units?.length && config.scoring.units.length !== snapshot.units.length) throw Error('方案评分单元与页面不一致');
+        release?.(); release = this.coordinator?.acquire(snapshot.identity, this.store);
+        releaseIdentityClaim?.();
+        releaseIdentityClaim = undefined;
+        let assertIdentityClaim = () => {};
+        if (typeof this.store.claimIdentity === 'function') {
+          const claimOwner = crypto.randomUUID();
+          if (!this.store.claimIdentity(snapshot.identity, claimOwner)) throw Error('另一并发任务正在处理同一答卷，已暂停');
+          const claimTtlMs = this.store.identityClaimTtlMs || 120000;
+          const loseClaim = () => {
+            if (!this.controller.signal.aborted) this.controller.abort(Error('答卷占用已失效，阅卷已暂停；请检查提交状态后重试'));
+          };
+          const renewClaim = () => {
+            try {
+              if (!this.store.renewIdentityClaim(snapshot.identity, claimOwner)) loseClaim();
+            } catch { loseClaim(); }
+          };
+          const renewalTimer = setInterval(renewClaim, Math.max(10, Math.floor(claimTtlMs / 3)));
+          renewalTimer.unref?.();
+          releaseIdentityClaim = () => {
+            clearInterval(renewalTimer);
+            this.store.releaseIdentityClaim(snapshot.identity, claimOwner);
+          };
+          assertIdentityClaim = () => {
+            signal.throwIfAborted();
+            if (!this.store.renewIdentityClaim(snapshot.identity, claimOwner)) {
+              loseClaim();
+              signal.throwIfAborted();
+            }
+          };
+        }
         const hasIdentityInStates = states => this.store.hasIdentityInStates
           ? this.store.hasIdentityInStates(snapshot.identity, states)
           : this.store.records().some(r => r.identity === snapshot.identity && states.includes(r.state));
         if (hasIdentityInStates(['submitted'])) throw Error('当前答卷已提交过，禁止重复处理');
         if (hasIdentityInStates(['filled'])) throw Error('当前答卷已有“已填分”记录。请到历史记录核实网站提交状态；如尚未提交，确认“还没提交”后才可重新评分。');
-        release?.(); release = this.coordinator?.acquire(snapshot.identity, this.store);
+        if (hasIdentityInStates(['filling', 'submitting', 'uncertain'])) throw Error('当前答卷存在填分或提交状态不明的历史记录；先人工核对，不自动重跑');
         const paperStartedAt = Date.now();
         let imageLoadMs = 0, blankDetectMs = 0, gradingMs = 0, reviewWaitMs = 0, submitMs = 0, gradingPhaseStartedAt = 0;
         record = { id: crypto.randomUUID(), identity: snapshot.identity, taskId: snapshot.taskId, presetName, configHash: crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex'), snapshot, mode: this.settings.mode || 'trial', state: 'loading', time: new Date(paperStartedAt).toISOString() };
@@ -126,24 +158,38 @@ export class Runner {
           ? 'unattended'
           : needsReview ? 'trial' : this.settings.mode || 'trial';
         const reviewStartedAt = Date.now();
-        const decision = await this.review(record, reviewMode);
+        const reviewCancelled = Promise.withResolvers();
+        const abortReview = () => reviewCancelled.resolve();
+        signal.addEventListener('abort', abortReview, { once: true });
+        let decision;
+        try {
+          signal.throwIfAborted();
+          decision = await Promise.race([this.review(record, reviewMode), reviewCancelled.promise]);
+        } finally {
+          signal.removeEventListener('abort', abortReview);
+        }
         reviewWaitMs = Math.max(0, Date.now() - reviewStartedAt);
         signal.throwIfAborted();
         if (decision === 'stop') { record.timing = buildRecordTiming(true); record.state = 'paused'; this.store.save(record); return { count: this.count, reason: '用户停止，评分已保存' }; }
         const submitStartedAt = Date.now();
         const scores = Array.isArray(record.result.subScores) && record.result.subScores.length ? record.result.subScores.map(s => s.score) : [record.result.score];
+        assertIdentityClaim();
         record.state = 'filling'; this.store.save(record);
         await this.platform.fill(snapshot, scores);
         signal.throwIfAborted();
         if (decision === 'fill') { submitMs = Math.max(0, Date.now() - submitStartedAt); record.timing = buildRecordTiming(true); record.state = 'filled'; this.store.save(record); return { count: this.count, reason: '已填分，等待用户在网站提交' }; }
         const manualTest = this.platform.options?.manualSubmissionTest && this.settings.mode === 'trial' && Number.isInteger(this.settings.batchLimit) && this.settings.batchLimit >= 0 && !!snapshot.networkTopic;
         if ((!this.platform.options?.verified && !manualTest) || !snapshot.strongIdentity || !this.platform.options.submitResponseUrlPattern) throw Error('尚未实测答卷标识和提交响应；已保存评分，请先使用只填分模式');
+        assertIdentityClaim();
         record.state = 'submitting'; this.store.save(record);
         record.receipt = await this.platform.submit(snapshot, scores, { manualTest });
         submitMs = Math.max(0, Date.now() - submitStartedAt);
         record.timing = buildRecordTiming(true);
         record.state = 'submitted'; this.store.save(record);
-        this.count++; this.store.log('submitted', { id: record.id, count: this.count, activeDurationMs: record.timing.activeDurationMs, gradingMs: record.timing.gradingMs });
+        const submitted = record;
+        record = undefined;
+        buildRecordTiming = undefined;
+        this.count++; this.store.log('submitted', { id: submitted.id, count: this.count, activeDurationMs: submitted.timing.activeDurationMs, gradingMs: submitted.timing.gradingMs });
         previous = snapshot;
         if (this.settings.batchLimit && this.count >= this.settings.batchLimit) return { count: this.count, reason: '达到本次批阅数量限制' };
       }
@@ -159,6 +205,9 @@ export class Runner {
       this.store.log('paused', { reason: error.message });
       await this.platform.diagnostic(error.message);
       return { count: this.count, reason: error.message, paused: true };
-    } finally { release?.(); }
+    } finally {
+      releaseIdentityClaim?.();
+      release?.();
+    }
   }
 }

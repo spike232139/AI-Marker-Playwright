@@ -19,11 +19,11 @@ export class SuitePlatform extends ZhixuePlatform {
     if(deepest.length>1)throw Error('多个阅卷区域匹配，请指定页面分组');
     return deepest[0] || super.frame();
   }
-  async snapshot() {
+  async snapshot(signal) {
     const frame=await this.frame();
-    if(this.options.imageSelector || this.options.scoreSelector || this.options.submitSelector)return super.snapshot();
+    if(this.options.imageSelector || this.options.scoreSelector || this.options.submitSelector)return super.snapshot(signal);
     const data=await frame.evaluate(()=>window.__markerSuiteBridge?.snapshot());
-    if(!data)return super.snapshot();
+    if(!data)return super.snapshot(signal);
     if(data.regrade)throw Error('当前处于网站回评或复核模式，请人工确认');
     const imageKeys=data.images.map(i=>stableImageKey(i.url));
     let paperId='';
@@ -39,18 +39,19 @@ export class SuitePlatform extends ZhixuePlatform {
     if(values.length!==scores.length || values.some((v,i)=>v===null || String(v).trim()==='' || Number(v)!==scores[i]))throw Error('网站分数读回验证失败');
     await this.assertCurrent(snapshot);
   }
-  async submit(snapshot,scores) {
-    if(!snapshot.adapterId)return super.submit(snapshot,scores);
+  async submit(snapshot,scores,options) {
+    if(!snapshot.adapterId)return super.submit(snapshot,scores,options);
     if(!this.options.verified || !snapshot.strongIdentity || !this.options.submitResponseUrlPattern || !this.options.identityRequestField || !this.options.scoresRequestField)throw Error('此网站提交回执尚未核验，请先使用页面适配调试');
     await this.assertCurrent(snapshot);const frame=await this.frame();
     const values=await frame.evaluate(()=>window.__markerSuiteBridge.readScores());
-    if(values.some((v,i)=>v===null || String(v).trim()==='' || Number(v)!==scores[i]))throw Error('提交前分数已变化');
+    if(values.length!==scores.length || values.some((v,i)=>v===null || String(v).trim()==='' || Number(v)!==scores[i]))throw Error('提交前分数已变化');
     const pending=this.page.waitForResponse(r=>r.request().method()==='POST'&&new RegExp(this.options.submitResponseUrlPattern).test(r.url()),{timeout:this.options.submitTimeoutMs || 10000});
+    pending.catch(()=>{});
     try {
       if(!await frame.evaluate(()=>window.__markerSuiteBridge.submit()))throw Error('网站提交按钮未找到');
       const response=await pending,raw=response.request().postData() || '';let requestBody;
       try{requestBody=JSON.parse(raw);}catch{requestBody=Object.fromEntries(new URLSearchParams(raw));}
-      return {status:response.status(),...verifyManualResponse(this.options,snapshot,scores,{url:response.url(),status:response.status(),requestBody,responseBody:await response.json()})};
+      return {status:response.status(),...verifyManualResponse(this.options,snapshot,scores,{url:response.url(),status:response.status(),requestBody,responseBody:await this.readSubmissionBody(response)})};
     }catch(error){await pending.catch(()=>{});throw Error('提交状态不明，需人工核对：'+error.message);}
   }
 }

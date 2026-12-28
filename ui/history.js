@@ -7,11 +7,18 @@ function wasArbitrated(record) {
     || !!record.originalResult?.recognitionArbitration;
 }
 
-export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRecord, renderImages}) {
+export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRecord, renderImages, getWorkspace = () => ''}) {
   let quickFilter = '';
   let currentItems = [];
   let currentIndex = -1;
   let renderRequest = 0;
+  let cursorScope = '';
+  let pageCursors = new Map();
+
+  function resetCursor() {
+    cursorScope = '';
+    pageCursors = new Map();
+  }
 
   function syncNavButtons() {
     const prev = $('historyRecordPrev'), next = $('historyRecordNext');
@@ -29,7 +36,7 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
   async function renderHistory() {
     const requestId = ++renderRequest;
     const pageSize = Number($('historyPageSize').value) || 50;
-    const params = new URLSearchParams({page: String(getPage()), pageSize: String(pageSize)});
+    const params = new URLSearchParams({pageSize: String(pageSize)});
     const stateFilter = $('historyFilter').value;
     const search = $('historySearch').value.trim();
     if (quickFilter === 'arbitrated' && $('arbitrationFilter').value !== 'arbitration') quickFilter = '';
@@ -41,13 +48,49 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
     if (quickFilter === 'alerted') params.set('alerted', '1');
     if (quickFilter === 'gradingIssues') params.set('gradingIssues', '1');
 
-    const [result, metrics] = await Promise.all([
-      api('/api/history?' + params),
-      api('/api/metrics').catch(() => null)
-    ]);
+    const scope = JSON.stringify({
+      workspace: getWorkspace(),
+      pageSize,
+      state: stateFilter,
+      search,
+      arbitrated,
+      quickFilter
+    });
+    if (scope !== cursorScope) {
+      cursorScope = scope;
+      pageCursors = new Map([[1, 'first']]);
+      setPage(1);
+    }
+    const page = Math.max(1, getPage());
+    params.set('page', String(page));
+    const cursor = pageCursors.get(page);
+    if (!cursor) {
+      setPage(1);
+      return renderHistory();
+    }
+    params.set('cursor', cursor);
+
+    let result, metrics;
+    try {
+      [result, metrics] = await Promise.all([
+        api('/api/history?' + params),
+        api('/api/metrics').catch(() => null)
+      ]);
+    } catch (error) {
+      if (requestId !== renderRequest) return;
+      if (cursor !== 'first' && /历史分页(?:游标无效|快照已过期)/u.test(error.message || '')) {
+        resetCursor();
+        setPage(1);
+        return renderHistory();
+      }
+      throw error;
+    }
     if (requestId !== renderRequest) return;
     currentItems = result.items || [];
     setPage(Math.min(result.page, result.totalPages));
+    if (result.currentCursor) pageCursors.set(result.page, result.currentCursor);
+    for (const knownPage of pageCursors.keys()) if (knownPage > result.totalPages) pageCursors.delete(knownPage);
+    if (result.nextCursor && result.page < result.totalPages) pageCursors.set(result.page + 1, result.nextCursor);
     $('historyEmpty').hidden = !!result.total;
     const hasFilters = Boolean(stateFilter || search || arbitrated || quickFilter);
     $('historyEmpty').textContent = hasFilters ? '当前筛选没有匹配记录' : '还没有阅卷记录';
@@ -220,5 +263,5 @@ export function createHistoryUI({$, api, states, getPage, setPage, setSelectedRe
     $('historyDialog').scrollTop = 0;
   }
 
-  return {renderHistory, showRecord, stepRecord};
+  return {renderHistory, showRecord, stepRecord, resetCursor};
 }

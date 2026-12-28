@@ -4,12 +4,19 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 export class Store {
-  constructor(dir) {
+  constructor(dir, { identityClaimTtlMs = 120000 } = {}) {
     this.dir = path.resolve(dir); fs.mkdirSync(this.dir, { recursive: true });
     this.db = new DatabaseSync(path.join(this.dir, 'history.sqlite'));
+    this.historySnapshots = new Map();
+    this.db.exec('PRAGMA busy_timeout=5000');
     this.db.exec('CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, state TEXT NOT NULL, data TEXT NOT NULL, updated TEXT NOT NULL)');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_records_updated ON records(updated DESC); CREATE INDEX IF NOT EXISTS idx_records_state_updated ON records(state, updated DESC); CREATE INDEX IF NOT EXISTS idx_records_preset_name ON records(json_extract(data, \'$.presetName\'))');
-    this.db.exec('CREATE TABLE IF NOT EXISTS store_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS submission_numbers (sequence INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL UNIQUE)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS store_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS submission_numbers (sequence INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS identity_claims (identity TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_identity_claims_expiry ON identity_claims(expires_at)');
+    this.identityClaimTtlMs = Math.max(100, Math.floor(Number(identityClaimTtlMs) || 120000));
+    this.insertIdentityClaim = this.db.prepare('INSERT INTO identity_claims(identity,owner,expires_at) VALUES(?,?,?) ON CONFLICT(identity) DO NOTHING');
+    this.renewIdentityClaimStatement = this.db.prepare('UPDATE identity_claims SET expires_at=? WHERE identity=? AND owner=? AND expires_at>?');
+    this.releaseIdentityClaimStatement = this.db.prepare('DELETE FROM identity_claims WHERE identity=? AND owner=?');
+    this.deleteExpiredIdentityClaims = this.db.prepare('DELETE FROM identity_claims WHERE expires_at<=?');
     this.db.prepare('INSERT OR IGNORE INTO store_metadata(key,value) VALUES(?,?)').run('submissionPrefix',crypto.randomBytes(4).toString('hex').toUpperCase());
     this.submissionPrefix=this.db.prepare('SELECT value FROM store_metadata WHERE key=?').get('submissionPrefix').value;
     this.selectById = this.db.prepare('SELECT data FROM records WHERE id = ?');
@@ -77,6 +84,25 @@ export class Store {
       record.submissionNumber=saved.submissionNumber;
     }
   }
+  claimIdentity(identity, owner) {
+    if (typeof identity !== 'string' || !identity || typeof owner !== 'string' || !owner) throw Error('答卷占用参数无效');
+    return this.transaction(() => {
+      const now = Date.now();
+      this.deleteExpiredIdentityClaims.run(now);
+      const result = this.insertIdentityClaim.run(identity, owner, now + this.identityClaimTtlMs);
+      return Number(result.changes) === 1;
+    });
+  }
+  renewIdentityClaim(identity, owner) {
+    if (typeof identity !== 'string' || !identity || typeof owner !== 'string' || !owner) return false;
+    const now = Date.now();
+    const result = this.renewIdentityClaimStatement.run(now + this.identityClaimTtlMs, identity, owner, now);
+    return Number(result.changes) === 1;
+  }
+  releaseIdentityClaim(identity, owner) {
+    if (typeof identity !== 'string' || !identity || typeof owner !== 'string' || !owner) return false;
+    return Number(this.releaseIdentityClaimStatement.run(identity, owner).changes) === 1;
+  }
   records() { return this.db.prepare('SELECT data FROM records ORDER BY updated DESC').all().map(r => JSON.parse(r.data)); }
   recordsByPreset(presetName) {
     if (typeof presetName !== 'string' || !presetName) return [];
@@ -101,9 +127,10 @@ export class Store {
     const placeholders = states.map(() => '?').join(',');
     return !!this.db.prepare(`SELECT 1 FROM records WHERE state IN (${placeholders}) AND json_extract(data,'$.identity') = ? LIMIT 1`).get(...states, identity);
   }
-  historyPage({ page = 1, pageSize = 50, state = '', search = '', arbitrated = false, corrected = false, alerted = false, gradingIssues = false } = {}) {
+  historyPage({ page = 1, pageSize = 50, state = '', search = '', arbitrated = false, corrected = false, alerted = false, gradingIssues = false, cursor } = {}) {
     page = Math.max(1, Math.floor(Number(page) || 1));
     pageSize = Math.min(200, Math.max(1, Math.floor(Number(pageSize) || 50)));
+    search = String(search || '');
     const clauses = [], params = [];
     if (state) { clauses.push('state = ?'); params.push(state); }
     if (search) {
@@ -115,6 +142,45 @@ export class Store {
     if (corrected) clauses.push("((json_extract(data,'$.correctionReason') IS NOT NULL AND json_extract(data,'$.correctionReason') != '') OR (json_extract(data,'$.originalResult.score') IS NOT NULL AND json_extract(data,'$.result.score') IS NOT json_extract(data,'$.originalResult.score')))");
     if (alerted) clauses.push("(json_array_length(coalesce(json_extract(data,'$.result.policyAudit.issues'),'[]')) > 0 OR json_array_length(coalesce(json_extract(data,'$.result.gradingIssues'),'[]')) > 0 OR (json_extract(data,'$.result.formatWarning') IS NOT NULL AND json_extract(data,'$.result.formatWarning') != ''))");
     if (gradingIssues) clauses.push("(json_array_length(coalesce(json_extract(data,'$.result.gradingIssues'),'[]')) > 0)");
+    if (cursor !== undefined) {
+      const query = { pageSize, state: String(state || ''), search, arbitrated: Boolean(arbitrated), corrected: Boolean(corrected), alerted: Boolean(alerted), gradingIssues: Boolean(gradingIssues) };
+      const now = Date.now();
+      for (const [id, snapshot] of this.historySnapshots) if (now - snapshot.createdAt > 15 * 60 * 1000) this.historySnapshots.delete(id);
+      let snapshotId, snapshot;
+      if (cursor === 'first') {
+        if (page !== 1) throw Error('历史分页游标与页码不匹配，请重新查询');
+        const ids = this.db.prepare('SELECT rowid FROM records' + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : '') + ' ORDER BY updated DESC,rowid DESC').all(...params).map(row => row.rowid);
+        snapshotId = crypto.randomBytes(16).toString('hex');
+        snapshot = { ids, query, createdAt: now };
+        while (this.historySnapshots.size >= 8) this.historySnapshots.delete(this.historySnapshots.keys().next().value);
+        this.historySnapshots.set(snapshotId, snapshot);
+      } else {
+        let payload;
+        try { payload = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8')); } catch {}
+        const valid = payload?.version === 1 && typeof payload.snapshotId === 'string' && Number.isSafeInteger(payload.page) && payload.page === page && JSON.stringify(payload.query) === JSON.stringify(query);
+        if (!valid) throw Error('历史分页游标无效，请重新查询');
+        snapshotId = payload.snapshotId;
+        snapshot = this.historySnapshots.get(snapshotId);
+        if (!snapshot || JSON.stringify(snapshot.query) !== JSON.stringify(query)) throw Error('历史分页快照已过期，请重新查询');
+      }
+      const total = snapshot.ids.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const start = (page - 1) * pageSize;
+      const pageIds = snapshot.ids.slice(start, start + pageSize);
+      const rows = pageIds.length
+        ? this.db.prepare('SELECT rowid,data FROM records WHERE rowid IN (' + pageIds.map(() => '?').join(',') + ')').all(...pageIds)
+        : [];
+      const recordsByRowid = new Map(rows.map(row => [row.rowid, JSON.parse(row.data)]));
+      const items = pageIds.map(id => recordsByRowid.get(id)).filter(Boolean);
+      let nextCursor = null;
+      if (page < totalPages) {
+        nextCursor = Buffer.from(JSON.stringify({ version: 1, snapshotId, page: page + 1, query })).toString('base64url');
+      }
+      const currentCursor = cursor === 'first'
+        ? Buffer.from(JSON.stringify({ version: 1, snapshotId, page, query })).toString('base64url')
+        : cursor;
+      return { items, total, page, pageSize, totalPages, currentCursor, nextCursor };
+    }
     const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
     const total = this.db.prepare(`SELECT COUNT(*) AS count FROM records${where}`).get(...params).count;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -131,7 +197,7 @@ export class Store {
 }
 export function importSettings(input) {
   const unwrap = value => typeof value === 'string' ? JSON.parse(value) : value;
-  if (input.version === 1 && input.presets && !input.presets.list) return input;
+  if (input.version === 1 && typeof input.active === 'string' && input.presets) return input;
   const presets = unwrap(input.presets), providers = unwrap(input.providers), workflows = unwrap(input.workflows);
   if (!presets?.list || !providers?.providers) throw Error('不是可识别的油猴配置导出文件');
   const workflowMap = {};

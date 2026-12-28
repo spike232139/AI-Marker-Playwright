@@ -6,8 +6,10 @@ const value = score => Number.isFinite(score) ? `${score} 分` : '未提供';
 const sameText = (first, second) => typeof first === 'string' && typeof second === 'string' && first.trim().replace(/\s+/gu, ' ') === second.trim().replace(/\s+/gu, ' ');
 export function formatDurationMs(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const sec = ms / 1000;
+  const roundedMs = Math.round(ms);
+  if (roundedMs < 1000) return `${roundedMs}ms`;
+  const tenthsOfSecond = Math.round(roundedMs / 100);
+  const sec = tenthsOfSecond / 10;
   if (sec < 60) return `${sec.toFixed(1)}s`;
   const mins = Math.floor(sec / 60);
   const remSec = (sec - mins * 60).toFixed(1);
@@ -326,15 +328,26 @@ export function renderResultDetails(container, record, history = false, {context
     paragraph(container,'双阅判定',`${{consensus:'逐项一致',average:'主观题阈值内平均',arbitration:'已调用仲裁'}[dual.result] || dual.result}；主评 ${value(dual.a?.score)}，复评 ${value(dual.b?.score)}，总分差 ${value(Math.abs(dual.a?.score - dual.b?.score))}。总分差不代表各项一致。`);
   }
   const finalItems = items(dual?.verdict || result), aItems = items(dual?.a), bItems = items(dual?.b);
-  // Subjective threshold averaging combines corresponding model details by
-  // position. Models often explain the same point with different wording, so
-  // strict label matching would render every row as missing even when both
-  // models returned the same number of ordered scoring points.
-  const positionalAverage = dual?.result === 'average' && finalItems.length > 0 &&
+  // Prefer label-based matching because subjective reviewers can return rows
+  // in different orders. Older records with entirely different labels can
+  // still fall back to position when labels provide no pairing evidence.
+  const alignedItems = alignScoringItems(finalItems, aItems, bItems);
+  const reviewersShareLabels = alignScoringItems(aItems, bItems).some(row =>
+    !row.ambiguous && row.items[0] && row.items[1]
+  );
+  const primaryMatchesFinal = alignedItems.some(row => row.items[0] && row.items[1]);
+  const secondaryMatchesFinal = alignedItems.some(row => row.items[0] && row.items[2]);
+  const hasCompleteUnambiguousAlignment = alignedItems.length === finalItems.length && alignedItems.every(row =>
+    !row.ambiguous && row.items.every(Boolean)
+  );
+  const positionalAverage = dual?.result === 'average' && !hasCompleteUnambiguousAlignment && !reviewersShareLabels &&
+    !primaryMatchesFinal && !secondaryMatchesFinal &&
+    !alignedItems.some(row => row.ambiguous) &&
+    !alignedItems.some(row => row.items[1] && row.items[2]) && finalItems.length > 0 &&
     finalItems.length === aItems.length && aItems.length === bItems.length
     ? finalItems.map((item, index) => ({ label: item.label || aItems[index].label || bItems[index].label, items: [item, aItems[index], bItems[index]], ambiguous: false }))
     : null;
-  const aligned = positionalAverage || alignScoringItems(finalItems, aItems, bItems);
+  const aligned = positionalAverage || alignedItems;
   if(aligned.length) {
     container.append(node('h3',dual ? '逐项评分对照' : '逐项评分'));
     const wrap = node('div'); wrap.className='table-wrap';

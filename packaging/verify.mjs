@@ -18,8 +18,10 @@ try {
     for(const subject of subjects){
       await page.locator('#rubricSubject').selectOption(subject);
       if(!(await page.locator('#rubricSubjectReviewSummary').innerText()) || !(await page.locator('#rubricRequirements').inputValue()).includes('真实阅卷'))throw Error(`学科模板未接入：${subject}`);
-      if((await page.locator('#rubricTaskType option').count())<3)throw Error(`题型细分未接入：${subject}`);
     }
+    const scoringMethods=await page.locator('#rubricScoringMethod option').evaluateAll(options=>options.map(option=>option.value));
+    const requiredMethods=['auto','answers','points','holistic'];
+    if(requiredMethods.some(method=>!scoringMethods.includes(method)))throw Error('评分给分方式未完整加载');
   }
   finally {await app.close();await browser.close();}
   fs.writeFileSync(path.join(root,'verified.json'),JSON.stringify({success:true,node:process.version,image:true,browser:true,ui:true,nineSubjectPrompts:true}));

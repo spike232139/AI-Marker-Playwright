@@ -13,7 +13,7 @@ let historyPage = 1;
 let workspace = 'default', workspaces = [], switching = false, pendingWorkspace = null, pendingTab = null;
 let pendingContinuation=null,savingContinuation=null;
 let attentionInitialized = false, seenAttention = new Set(), alertAudio;
-let selectedProviderDraft = '', selectedWorkflowDraft = '';
+let selectedPresetDraft = '', selectedProviderDraft = '', selectedWorkflowDraft = '';
 let lastReadinessKey = '', lastEventsKey = '', lastResultAlertKey = '', historySearchTimer = null;
 const dirty=new Set();
 const dirtyRevisions=new Map();
@@ -116,7 +116,7 @@ function textField(value) { return typeof value === 'string' ? value : value?.te
 function updateField(value, text) { return value && typeof value === 'object' ? {...value,text} : text; }
 function renderSettings() {
   options($('presetSelect'), Object.keys(config.presets), config.active); options($('providerSelect'), Object.keys(config.providers)); options($('workflowSelect'), Object.keys(config.workflows), config.presets[config.active]?.workflowId);
-  selectedProviderDraft=$('providerSelect').value;selectedWorkflowDraft=$('workflowSelect').value;
+  selectedPresetDraft=$('presetSelect').value;selectedProviderDraft=$('providerSelect').value;selectedWorkflowDraft=$('workflowSelect').value;
   $('mode').value = config.mode || 'trial'; $('batch').value = config.batchLimit || ''; $('batchEnabled').checked=(config.batchLimit || 0)>0; $('alertPopup').checked=config.notifications?.popup !== false; $('alertSound').checked=config.notifications?.sound !== false; $('alertVolume').value=String(config.notifications?.volume ?? 0.6); updateBatchLimit();updateRuntimeControls(); options($('runPreset'),Object.keys(config.presets),config.active);
   renderPreset(); renderProvider(); renderWorkflow();
   $('platformFields').replaceChildren();
@@ -124,7 +124,7 @@ function renderSettings() {
   for (const [key,labelText] of Object.entries(fields)) { const label = document.createElement('label'); label.textContent = labelText; const input = document.createElement('input'); input.dataset.platform = key; const value = key === 'browser.url' ? config.browser?.url : config.platform?.[key]; input.value = key === 'successValue' ? JSON.stringify(value ?? true) : value || ''; label.append(input); $('platformFields').append(label); }
   $('verified').checked = !!config.platform?.verified;adaptationUI.render();
 }
-function renderPreset() { const p = config.presets[$('presetSelect').value]; $('gradingStrictness').value=resolvePresetStrictness(p); for (const name of ['question','answer','rubric']) $(name).value = textField(p[name]); options($('presetWorkflow'),Object.keys(config.workflows),p.workflowId);$('workflowSelect').value=p.workflowId; $('maxScore').value = p.scoring?.maxScore || 0; $('roundStep').value = p.scoring?.roundStep || 1; $('roundMethod').value = p.scoring?.roundMethod || 'round'; renderUnits(p.scoring?.units || []);enhancements.preset();document.dispatchEvent(new Event('preset-preview-refresh'));document.dispatchEvent(new Event('preset-strictness-sync')); }
+function renderPreset() { selectedPresetDraft=$('presetSelect').value;const p = config.presets[$('presetSelect').value]; $('gradingStrictness').value=resolvePresetStrictness(p); for (const name of ['question','answer','rubric']) $(name).value = textField(p[name]); options($('presetWorkflow'),Object.keys(config.workflows),p.workflowId);$('workflowSelect').value=p.workflowId; $('maxScore').value = p.scoring?.maxScore || 0; $('roundStep').value = p.scoring?.roundStep || 1; $('roundMethod').value = p.scoring?.roundMethod || 'round'; renderUnits(p.scoring?.units || []);enhancements.preset();document.dispatchEvent(new Event('preset-preview-refresh'));document.dispatchEvent(new Event('preset-strictness-sync')); }
 function renderUnits(units) { $('unitRows').replaceChildren(); for (const unit of units) addUnit(unit); updateUnitTotal?.(); }
 function addUnit(unit = {label:'',maxScore:1}) { const row = document.createElement('div'); row.className = 'unit-row'; const unitStep = Number(unit.roundStep || $('roundStep')?.value || 1) || 1; for (const [key,title] of [['label','分项名称'],['maxScore','分项满分'],['roundStep','步长']]) { const label = document.createElement('label'); label.textContent = title; const input = document.createElement('input'); input.dataset.unit = key; input.value = unit[key] ?? (key==='roundStep'?unitStep:''); if (key !== 'label') { input.type = 'number'; input.min = key === 'maxScore' ? '0' : '0.01'; input.step = key === 'maxScore' ? String(unitStep) : '0.01'; } label.append(input); row.append(label); } const remove = document.createElement('button'); remove.textContent = '删除'; remove.onclick = () => {row.remove();markDirty('presets');updateUnitTotal();}; row.append(remove); $('unitRows').append(row); }
 function renderProvider() { const p = config.providers[$('providerSelect').value] || {}; for (const key of ['protocol','endpoint','apiKey','apiKeyEnv','modelsEndpoint']) $(key).value = p[key] || (key === 'protocol' ? 'chat' : ''); $('modelCatalog').textContent = (p.models || []).length ? `已获取 ${p.models.length} 个模型：${p.models.slice(0,8).join('、')}` : '尚未获取模型目录';enhancements.provider(); }
@@ -158,7 +158,7 @@ async function save(message, section=currentTab) {
 }
 async function newName(title, group, create) { $('nameTitle').textContent = title; $('newName').value = ''; $('nameDialog').returnValue = ''; $('nameDialog').showModal(); const outcome = await new Promise(resolve => $('nameDialog').addEventListener('close',()=>resolve($('nameDialog').returnValue),{once:true})); if(outcome !== 'ok') return; const name = $('newName').value.trim(); if(!name || ['__proto__','constructor','prototype'].includes(name) || Object.hasOwn(config[group],name)) throw Error('名称不能为空或重复'); config[group][name] = create(); await save('已创建',group==='providers'?'models':group==='workflows'?'workflows':currentTab); renderSettings(); const select = {presets:'presetSelect',providers:'providerSelect',workflows:'workflowSelect'}[group]; $(select).value = name; ({presets:renderPreset,providers:renderProvider,workflows:renderWorkflow}[group])(); }
 function renderImages(target, record) { target.replaceChildren(); if (!record?.imageFiles?.length) { const el = document.createElement('div'); el.className='empty'; el.textContent='暂无存档图片'; target.append(el); return; } record.imageFiles.forEach((_,index) => { const img=document.createElement('img'); img.src=scoped(`/api/image?id=${encodeURIComponent(record.id)}&index=${index}`); img.alt=`答卷图片 ${index+1}`; target.append(img); }); }
-const historyUI = createHistoryUI({$: id => $(id), api, states, getPage: () => historyPage, setPage: value => { historyPage = value; }, setSelectedRecord: value => { selectedRecord = value; }, renderImages});
+const historyUI = createHistoryUI({$: id => $(id), api, states, getPage: () => historyPage, setPage: value => { historyPage = value; }, setSelectedRecord: value => { selectedRecord = value; }, renderImages, getWorkspace: () => workspace});
 const {renderHistory, showRecord} = historyUI;
 function playAttentionSound() {
   if ($('alertSound')?.checked === false) return;
@@ -170,16 +170,39 @@ function playAttentionSound() {
     oscillator.frequency.setValueAtTime(880,now);oscillator.frequency.setValueAtTime(660,now+0.18);oscillator.connect(gain);gain.connect(alertAudio.destination);oscillator.start(now);oscillator.stop(now+0.6);
   } catch {}
 }
+function eventKeys(events) {
+  const occurrences = new Map();
+  const keys = Array(events.length);
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.id) {
+      keys[index] = `id:${event.id}`;
+      continue;
+    }
+    const base = JSON.stringify([event.time, event.message]);
+    const occurrence = occurrences.get(base) || 0;
+    occurrences.set(base, occurrence + 1);
+    keys[index] = `legacy:${base}:${occurrence}`;
+  }
+  return keys;
+}
 function handleAttention(events=[]) {
   const attention=events.filter(event=>event.level==='attention');
-  if(!attentionInitialized){attention.forEach(event=>seenAttention.add(`${event.time}:${event.message}`));attentionInitialized=true;return;}
-  const next=attention.find(event=>!seenAttention.has(`${event.time}:${event.message}`));
-  attention.forEach(event=>seenAttention.add(`${event.time}:${event.message}`));
-  if(!next)return;
+  const keys=eventKeys(attention);
+  if(!attentionInitialized){seenAttention=new Set(keys);attentionInitialized=true;return;}
+  const unseen=[];
+  const nextSeen=new Set();
+  for(const [index,event] of attention.entries()){
+    const key=keys[index];
+    if(!seenAttention.has(key)&&!nextSeen.has(key))unseen.push(event);
+    nextSeen.add(key);
+  }
+  seenAttention=nextSeen;
+  if(!unseen.length)return;
   playAttentionSound();
-  if($('alertPopup')?.checked !== false) notice(`需要处理\n${next.message}`);
+  if($('alertPopup')?.checked !== false) notice(`需要处理\n${unseen.map(event=>event.message).join('\n')}`);
 }
-let lastRoleProgressKey = '', lastReasonKey = null;
+let lastReasonKey = null;
 const cleanWarningText = s => String(s || '').replace(/\s*[(（](?:substantive|task_requirement|missing_key_step|minor_brevity|strict_detail|non_reference_method|non_verbatim_wording)[)）]/gu, '');
 function renderModelRoleProgress(record) {
   const progress = record?.modelProgress && typeof record.modelProgress === 'object' ? record.modelProgress : null;
@@ -217,7 +240,17 @@ function renderModelRoleProgress(record) {
     }));
     el.hidden = false;
   }
-  lastRoleProgressKey = key;
+}
+function resultPanelKey(record) {
+  const result = JSON.stringify(record.result, (key, value) =>
+    ['rawResponse', 'requestFailure', 'diagnostics'].includes(key) ? undefined : value
+  );
+  return JSON.stringify([
+    record.id, record.state, record.presetName, record.imageFiles, result,
+    record.correctionReason, record.originalResult?.score, record.timing,
+    record.receipt, record.error, record.modelRequestFailure, record.submissionCode,
+    record.blankDetection?.warning
+  ]);
 }
 function renderState() {
   $('grading').classList.toggle('is-running', !!(state.running || state.starting || state.review));
@@ -277,8 +310,9 @@ function renderState() {
   renderModelRoleProgress(r);
   if(!r && !$('answerImages').children.length)$('answerImages').innerHTML='<div class="empty">开始阅卷后，这里显示当前答卷图片</div>';
   if(!r && displayedRecord) { displayedRecord=null; $('answerImages').replaceChildren(); $('resultEmpty').hidden=false; $('resultPanel').hidden=true; $('presetLabel').textContent=''; }
-  if(r && displayedRecord !== `${r.id}:${!!r.result}:${r.imageFiles?.length}`) {
-    displayedRecord=`${r.id}:${!!r.result}:${r.imageFiles?.length}`; renderImages($('answerImages'),r); $('presetLabel').textContent=r.presetName; $('resultEmpty').hidden=!!r.result; $('resultPanel').hidden=!r.result;
+  const nextDisplayedRecord = r ? resultPanelKey(r) : null;
+  if(r && displayedRecord !== nextDisplayedRecord) {
+    displayedRecord=nextDisplayedRecord; renderImages($('answerImages'),r); $('presetLabel').textContent=r.presetName; $('resultEmpty').hidden=!!r.result; $('resultPanel').hidden=!r.result;
     if(r.result) {
       $('scores').replaceChildren();
       const values=r.result.subScores?.length ? r.result.subScores : [{label:'总分',score:r.result.score}];
@@ -358,7 +392,7 @@ function renderState() {
   for(const input of document.querySelectorAll('[data-score],.score-quick-btn')) input.disabled=!state.review;
   $('comment').disabled=!state.review;$('correction').disabled=!state.review;if($('saveCorrectionRule'))$('saveCorrectionRule').disabled=!state.review;updateScoreTotal();
   const visibleEvents = state.events.slice(0, 20);
-  const eventsKey = visibleEvents.map(e => `${e.time}:${e.message}`).join('\n');
+  const eventsKey = eventKeys(visibleEvents).join('\n');
   if (eventsKey !== lastEventsKey) {
     lastEventsKey = eventsKey;
     $('events').replaceChildren(...visibleEvents.map(e=>{const li=document.createElement('li'),time=document.createElement('time'),message=document.createElement('span');time.textContent=new Date(e.time).toLocaleTimeString();message.textContent=e.message;li.append(time,message);return li;}));
@@ -417,7 +451,24 @@ async function switchWorkspace(id) {
   await poll();
   return true;
 }
-async function poll() { if(switching)return;const id=workspace;try { const next=await api('/api/state');if(id!==workspace || switching)return;state=next;disconnectedNotice=false;renderState();adaptationUI.poll(state);await refreshWorkspaces(); } catch(e) { $('phase').textContent='连接已断开';if(!disconnectedNotice){disconnectedNotice=true;notice('控制台连接已断开，请重新启动可视化程序。');} } }
+let pollQueue = Promise.resolve();
+async function pollOnce() {
+  if(switching)return;
+  const id=workspace;
+  try {
+    const next=await api('/api/state');
+    if(id!==workspace || switching)return;
+    state=next;disconnectedNotice=false;renderState();adaptationUI.poll(state);await refreshWorkspaces();
+  } catch(e) {
+    $('phase').textContent='连接已断开';
+    if(!disconnectedNotice){disconnectedNotice=true;notice('控制台连接已断开，请重新启动可视化程序。');}
+  }
+}
+function poll() {
+  const request=pollQueue.then(pollOnce,pollOnce);
+  pollQueue=request.catch(()=>{});
+  return request;
+}
 $('addProviderTemplate').onclick=()=>{if(!busy)$('providerTemplateDialog').showModal();};
 $('closeProviderTemplate').onclick=()=>$('providerTemplateDialog').close();
 document.querySelectorAll('[data-provider-template]').forEach(button=>button.onclick=()=>action(async()=>{
@@ -428,6 +479,7 @@ document.querySelectorAll('[data-provider-template]').forEach(button=>button.onc
 async function showTab(tab){
   if((state?.running||state?.starting||state?.review)&&['presets','workflows','models'].includes(tab)){notice('当前任务正在阅卷或等待确认评分，配置入口暂时锁定');return false;}
   if(currentTab==='history'&&tab!=='history'){clearTimeout(historySearchTimer);historySearchTimer=null;}
+  if(currentTab!=='history'&&tab==='history')historyUI.resetCursor();
   currentTab=tab;document.querySelector('.task-tabs').hidden=false;document.querySelectorAll('.tab').forEach(el=>el.hidden=el.id!==currentTab);document.querySelectorAll('[data-tab]').forEach(el=>el.classList.toggle('active',el.dataset.tab===currentTab));$('title').textContent=labels[currentTab];$('eyebrow').textContent=`工作台 / ${labels[currentTab]}`;if(currentTab==='history')await renderHistory();return true;
 }
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>{if(busy){pendingTab=button.dataset.tab;return;}action(()=>showTab(button.dataset.tab));});
@@ -499,7 +551,7 @@ const handlers={
   fetchModels:async()=>{await handlers.saveProvider();await api('/api/models',{name:$('providerSelect').value});const selected=$('providerSelect').value;config=await api('/api/settings');$('providerSelect').value=selected;renderProvider();for(const p of ['primary','secondary','arbitration'])renderCatalog(p);notice('模型目录已更新',true);},
   savePlatform:async()=>{config.platform ||= {};config.browser ||= {};for(const input of document.querySelectorAll('[data-platform]')){const key=input.dataset.platform;if(key==='browser.url')config.browser.url=input.value;else config.platform[key]=key==='successValue'?JSON.parse(input.value):input.value;}config.platform.verified=$('verified').checked;await save('页面适配已保存','presets');},
   addUnit:()=>{addUnit();markDirty('presets');}, addPreset:()=>newName('新建方案','presets',()=>({question:'',answer:'',rubric:'',workflowId:Object.keys(config.workflows)[0],scoring:{maxScore:0,units:[],roundStep:1,roundMethod:'round'}})),addProvider:()=>newName('新建供应商','providers',()=>({protocol:'chat',endpoint:'',apiKey:'',models:[]})),addWorkflow:()=>newName('新建工作流','workflows',()=>({model:{provider:Object.keys(config.providers)[0],model:''},dualEval:{enabled:false}})),
-  refreshHistory:()=>{clearTimeout(historySearchTimer);historyPage=1;return renderHistory();},
+  refreshHistory:()=>{clearTimeout(historySearchTimer);historyPage=1;historyUI.resetCursor();return renderHistory();},
   exportConfig:()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='阅卷配置.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},
   blank:async()=>{
     if(!selectedRecord || !confirm('请先确认这份答卷确实为空白。将把图片特征作为空白检测范本，检测结果仍须人工确认。'))return;
@@ -516,7 +568,7 @@ const handlers={
 for(const [id,fn] of Object.entries(handlers)) $(id).onclick=()=>Object.hasOwn(continuations,id)?requestContinuation(id):Object.hasOwn(saveControls,id)?requestSave(id):action(fn,id==='pause');
 for(const [id,decision] of [['fill','fill'],['submit','submit'],['stopReview','stop']]) $(id).onclick=()=>action(async()=>{const scores=[...document.querySelectorAll('[data-score]')].map(input=>input.value.trim()===''?NaN:Number(input.value));if(decision!=='stop'&&scores.some(s=>!Number.isFinite(s)))throw Error('请填写有效分数，不能留空');const res=await api('/api/review',{decision,...(decision!=='stop'?{scores,comment:$('comment').value}:{}),recordId:state.record?.id,reason:$('correction').value,saveAsCalibrationRule:!!$('saveCorrectionRule')?.checked});if(res.calibrationNotes!==undefined&&state.record?.presetName&&config.presets[state.record.presetName]){config.presets[state.record.presetName].calibrationNotes=res.calibrationNotes;if($('presetSelect').value===state.record.presetName)enhancements.preset();}}, true);
 for(const [id,outcome] of [['resolveYes','submitted'],['resolveNo','not-submitted']]) $(id).onclick=()=>action(async()=>{const message=selectedRecord?.state==='filled'&&outcome==='not-submitted'?'请确认已在网站核实这份答卷尚未提交。确认后允许下次重新评分并填入新分数，但不会自动提交。':'请确认已在阅卷网站核对这份记录的实际提交状态。';if(!confirm(message))return;const note=$('resolutionNote')?.value.trim().slice(0,500)||'';await api('/api/resolve',{id:selectedRecord.id,outcome,note});await renderHistory();$('historyDetail').hidden=true;$('historyDialog').close();});
-$('presetSelect').onchange=()=>{if(dirty.has('presets')&&!confirm('放弃当前方案未保存修改？')){$('presetSelect').value=config.active;return;}dirty.delete('presets');$('dirtyBadge').hidden=!dirty.size;renderPreset();};
+$('presetSelect').onchange=()=>{if(dirty.has('presets')&&!confirm('放弃当前方案未保存修改？')){$('presetSelect').value=selectedPresetDraft;return;}dirty.delete('presets');$('dirtyBadge').hidden=!dirty.size;selectedPresetDraft=$('presetSelect').value;renderPreset();};
 $('providerSelect').onchange=()=>{if(dirty.has('models')&&!confirm('模型接口页面有未保存修改，切换将放弃这些修改。是否继续？')){$('providerSelect').value=selectedProviderDraft;return;}dirty.delete('models');$('dirtyBadge').hidden=!dirty.size;selectedProviderDraft=$('providerSelect').value;renderProvider();};
 $('workflowSelect').onchange=()=>{if(dirty.has('workflows')&&!confirm('评分设置页面有未保存修改，切换将放弃这些修改。是否继续？')){$('workflowSelect').value=selectedWorkflowDraft;return;}dirty.delete('workflows');$('dirtyBadge').hidden=!dirty.size;selectedWorkflowDraft=$('workflowSelect').value;renderWorkflow();};
 for(const prefix of ['primary','secondary','arbitration']) $(prefix+'Provider').onchange=()=>renderCatalog(prefix);
@@ -569,17 +621,38 @@ document.querySelector('#unitRows').addEventListener('input',updateUnitTotal);do
 document.querySelector('#resultPanel').addEventListener('input',e=>{updateScoreTotal();if(e.target?.matches?.('[data-score],#correction'))syncAutoSaveCorrectionRule();if(state.review&&state.countdown!==null)action(()=>api('/api/hold',{recordId:state.record.id}));});
 const adaptationUI=createAdaptationUI({getConfig:()=>config,api,action,notice,refresh:renderSettings,markDirty,onWebsiteChanged:()=>{pageCheckError='';}});
 let pollTimer = null;
-function scheduleNextPoll() {
+let pollCycleRunning = false, pollAfterCycle = false;
+function scheduleNextPoll(immediate = false) {
   clearTimeout(pollTimer);
-  const active = Boolean(state?.running || state?.starting || state?.review || adaptationUI);
   const hidden = typeof document.hidden === 'boolean' && document.hidden;
-  const delayMs = hidden ? 2500 : (state?.running || state?.starting || state?.review) ? 700 : 1400;
-  pollTimer = setTimeout(async () => { await poll(); scheduleNextPoll(); }, delayMs);
+  const delayMs = immediate ? 0 : hidden ? 2500 : (state?.running || state?.starting || state?.review) ? 700 : 1400;
+  pollTimer = setTimeout(async () => {
+    pollTimer = null;
+    pollCycleRunning = true;
+    try {
+      await poll();
+    } finally {
+      pollCycleRunning = false;
+      if (pollAfterCycle) {
+        pollAfterCycle = false;
+        scheduleNextPoll(true);
+      } else {
+        scheduleNextPoll();
+      }
+    }
+  }, delayMs);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleNextPoll(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (pollCycleRunning) {
+    pollAfterCycle = true;
+    return;
+  }
+  scheduleNextPoll(true);
+});
 try {const initialTasks=await api('/api/workspaces');workspace=initialTasks[0]?.id || 'default';config=await api('/api/settings');renderSettings();await poll();scheduleNextPoll();}catch(e){notice(e.message);}
 
-for(const link of document.querySelectorAll('a[href*="/api/export"]')) link.onclick=event=>{event.preventDefault();action(async()=>{const format=new URL(link.href).searchParams.get('format');const result=await api('/api/export-file',{format,chooseDirectory:true,openFolder:true});if(result.cancelled)return;notice(`已导出任务“${result.taskName}”的 ${result.count} 条记录。文件保存在：${result.path}${result.folderOpened?'。已请求打开所在文件夹。':''}${result.folderError?'（文件夹未能自动打开）':''}`,true);});};
+for(const link of document.querySelectorAll('a[href*="/api/export"]')) link.onclick=event=>{event.preventDefault();action(async()=>{const format=new URL(link.href).searchParams.get('format');const chooseDirectory=state?.platform==='win32';const result=await api('/api/export-file',{format,chooseDirectory,openFolder:chooseDirectory});if(result.cancelled)return;notice(`已导出任务“${result.taskName}”的 ${result.count} 条记录。文件保存在：${result.path}${result.folderOpened?'。已请求打开所在文件夹。':''}${result.folderError?'（文件夹未能自动打开）':''}`,true);});};
 
 // Switch layouts only after selecting a task; changing layout on pointerdown can close the native menu.
 

@@ -8,12 +8,13 @@ test('详情显示同总分不同分项、仲裁依据、旧记录缺失和文�
   await page.route('https://fixture.test/**',route=>{const pathname=new URL(route.request().url()).pathname;if(pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><link rel="stylesheet" href="/style.css"><div id="details" class="history-readable"></div>'});return route.fulfill({contentType:pathname.endsWith('.css')?'text/css':'text/javascript',body:fs.readFileSync(new URL(`../ui${pathname}`,import.meta.url),'utf8')});});
   await page.goto('https://fixture.test/');
   await page.evaluate(async()=>{
-    const {renderResultDetails}=await import('/result-details.js');window.renderResultDetails=renderResultDetails;
+    const {renderResultDetails,formatDurationMs}=await import('/result-details.js');window.renderResultDetails=renderResultDetails;window.formatDurationMs=formatDurationMs;
     const a={score:4,model:'主模型',studentAnswer:'作答A',comment:'第一项符合规则',scoringDetails:[{label:'第一空',score:4},{label:'第二空',score:0}]};
     const b={...a,model:'复模型',scoringDetails:[{label:'第一空',score:0},{label:'第二空',score:4}]};
     const verdict={score:2,model:'仲裁模型',comment:'<script>window.injected=true</script>有效数字不足扣分',scoringDetails:[{id:'rubric-item-1',label:'第一空',maxScore:4,score:2,criteria:'有效数字完整且结果正确得4分。',reason:'有效数字不足'},{label:'第二空',score:0}]};
     renderResultDetails(document.querySelector('#details'),{mode:'unattended',presetName:'方案',state:'submitted',result:{...verdict,dualEval:{result:'arbitration',a,b,verdict}},receipt:{confirmed:true,scores:[2]}},true);
   });
+  assert.deepEqual(await page.evaluate(()=>[999,999.8,59_949,59_950].map(window.formatDurationMs)),['999ms','1.0s','59.9s','1分0.0秒']);
   await page.evaluate(async()=>{
     const {renderFeedback}=await import('/feedback.js');const probe=document.createElement('div');probe.id='formulaProbe';document.body.append(probe);
     renderFeedback(probe,String.raw`第（1）问：速度为 $\frac{x_2}{2T}$，得2分。 第（2）问：加速度 $a^2$，得0分。 总分=2分。旧写法 x_2/(2T)。`);
@@ -87,7 +88,7 @@ test('详情显示同总分不同分项、仲裁依据、旧记录缺失和文�
   await page.evaluate(()=>{
     const a={score:4,scoringDetails:[{label:'（1）列式及定义域',score:1},{label:'（1）基本不等式求最小值',score:3}]};
     const b={score:6,scoringDetails:[{label:'（1）正确列出报价函数及定义域',score:3},{label:'（1）利用基本不等式得到报价下界',score:3}]};
-    const result={score:5,scoringDetails:[{label:'（1）列式及定义域',score:2},{label:'（1）基本不等式求最小值',score:3}],dualEval:{result:'average',a,b}};
+    const result={score:5,scoringDetails:[{label:'旧记录最终分项甲',score:2},{label:'旧记录最终分项乙',score:3}],dualEval:{result:'average',a,b}};
     window.renderResultDetails(document.querySelector('#details'),{result},true);
   });
   await page.locator('.review-audit > summary').click();
@@ -96,6 +97,36 @@ test('详情显示同总分不同分项、仲裁依据、旧记录缺失和文�
   assert.match(averageRows[0],/分数不一致/);
   assert.match(averageRows[1],/分数一致/);
   assert.ok(averageRows.every(row=>!row.includes('明细缺失')));
+  await page.evaluate(()=>{
+    const a={score:8,scoringDetails:[{label:'内容',maxScore:4,score:4},{label:'表达',maxScore:6,score:4}]};
+    const b={score:8,scoringDetails:[{label:'表达',maxScore:6,score:6},{label:'内容',maxScore:4,score:2}]};
+    const result={score:8,scoringDetails:[{label:'内容',maxScore:4,score:3},{label:'表达',maxScore:6,score:5}],dualEval:{result:'average',a,b}};
+    window.renderResultDetails(document.querySelector('#details'),{result},true);
+  });
+  await page.locator('.review-audit > summary').click();
+  const reorderedRows=await page.locator('tbody tr').allInnerTexts();
+  assert.match(reorderedRows[0],/内容\s+4 分\s+2 分\s+3 分\s+分数不一致/s);
+  assert.match(reorderedRows[1],/表达\s+4 分\s+6 分\s+5 分\s+分数不一致/s);
+  await page.evaluate(()=>{
+    const a={score:4,scoringDetails:[{label:'第（1）问',score:2},{label:'模型A独有评分项',score:2}]};
+    const b={score:4,scoringDetails:[{label:'模型B独有评分项',score:2},{label:'第（2）问',score:2}]};
+    const result={score:4,scoringDetails:[{label:'第（1）问',score:2},{label:'第（2）问',score:2}],dualEval:{result:'average',a,b}};
+    window.renderResultDetails(document.querySelector('#details'),{result},true);
+  });
+  await page.locator('.review-audit > summary').click();
+  const partiallyAlignedRows=await page.locator('tbody tr').allInnerTexts();
+  assert.equal(partiallyAlignedRows.length,4);
+  assert.ok(partiallyAlignedRows.every(row=>row.includes('明细缺失或标签不对应')));
+  await page.evaluate(()=>{
+    const a={score:4,scoringDetails:[{label:'第（1）问',score:2},{label:'模型A独有评分项',score:2}]};
+    const b={score:4,scoringDetails:[{label:'模型B独有评分项',score:2},{label:'另一条B独有评分项',score:2}]};
+    const result={score:4,scoringDetails:[{label:'第（1）问',score:2},{label:'第（2）问',score:2}],dualEval:{result:'average',a,b}};
+    window.renderResultDetails(document.querySelector('#details'),{result},true);
+  });
+  await page.locator('.review-audit > summary').click();
+  const oneSidedMatchRows=await page.locator('tbody tr').allInnerTexts();
+  assert.equal(oneSidedMatchRows.length,5);
+  assert.ok(oneSidedMatchRows.every(row=>row.includes('明细缺失或标签不对应')));
   await page.evaluate(()=>window.renderResultDetails(document.querySelector('#details'),{result:{score:2,studentAnswer:'a=[无法辨认]',recognitionWarning:'书写识别存疑，请人工确认',recognition:{status:'uncertain',coverageChecked:true,notes:['旧答案划掉，替换内容位于横线上方'],issues:[{location:'图1第（1）问右侧',observed:'a=[无法辨认]',reason:'字迹与涂抹重叠'}]}}}));
   const reading=await page.locator('#details').innerText();
   assert.match(reading,/横线上方/);assert.match(reading,/图1第（1）问右侧/);assert.match(reading,/字迹与涂抹重叠/);assert.match(reading,/人工确认/);

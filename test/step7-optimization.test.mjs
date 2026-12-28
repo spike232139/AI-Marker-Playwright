@@ -72,6 +72,40 @@ test('image MIME detection, resizing, RGBA white flatten, and lossless vs JPEG s
   assert.ok(data[0] > 240 && data[1] > 240 && data[2] > 240);
 });
 
+test('platform images decodes percent-encoded SVG and base64 PNG data URLs', async () => {
+  const png = await sharp({ create: { width: 100, height: 100, channels: 3, background: '#fff' } }).png().toBuffer();
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="white"/><path d="M10 10h80v80H10z" fill="black"/></svg>';
+  const urls = [
+    `data:image/svg+xml,${encodeURIComponent(svg)}`,
+    `data:image/png;base64,${png.toString('base64')}`,
+    `data:image/png;base64,${encodeURIComponent(png.toString('base64'))}`
+  ];
+  const snapshot = { identity: 'data-images', url: 'https://fixture.test/grade', images: urls.map(url => ({ url, ready: true })) };
+  const platform = new ZhixuePlatform({ url: () => snapshot.url }, {}, '.');
+  platform.snapshot = async () => snapshot;
+
+  const images = await platform.images(snapshot);
+  assert.equal(images.length, urls.length);
+  for (const image of images) {
+    assert.equal(image.mime, 'image/png');
+    assert.equal(image.data, `data:image/png;base64,${image.buffer.toString('base64')}`);
+    const meta = await sharp(image.buffer).metadata();
+    assert.equal(meta.width, 100);
+    assert.equal(meta.height, 100);
+  }
+  assert.deepEqual(images[1].buffer, png);
+  assert.deepEqual(images[2].buffer, png);
+});
+
+test('platform images reports empty and malformed data URLs', async () => {
+  for (const url of ['data:', 'data:image/png;base64,', 'data:image/png;base64,not base64?']) {
+    const snapshot = { identity: 'invalid-data', url: 'https://fixture.test/grade', images: [{ url, ready: true }] };
+    const platform = new ZhixuePlatform({ url: () => snapshot.url }, {}, '.');
+    platform.snapshot = async () => snapshot;
+    await assert.rejects(platform.images(snapshot), /图片数据 URI (?:无法解码|内容为空)/);
+  }
+});
+
 test('platform image optimization wires into /api/image dynamic MIME and HTML/CSV exports', { timeout: 30000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'marker-step7-img-'));
   let app;

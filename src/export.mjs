@@ -26,7 +26,11 @@ export function enrichStudents(records, observationFile) {
       }
     } catch {}
   }
-  return records.map(r=>({...r,student:r.snapshot?.networkTopic?.student || students.get(`${r.snapshot?.networkTopic?.markingPaperId}:${r.snapshot?.networkTopic?.scanRecordId}`) || null}));
+  return records.map(r => ({
+    ...r,
+    student: r.student || r.snapshot?.networkTopic?.student
+      || students.get(`${r.snapshot?.networkTopic?.markingPaperId}:${r.snapshot?.networkTopic?.scanRecordId}`) || null
+  }));
 }
 export function exportHistory(records, file) {
   if (file.endsWith('.csv')) {
@@ -41,7 +45,7 @@ export function exportHistory(records, file) {
       const tSecondary = extractRoleTiming(r, '复评', d?.b);
       const tArbiter = extractRoleTiming(r, '仲裁', d?.verdict);
       const resolution = r.resolutionAudit?.at(-1);
-      return [r.id,r.submissionCode,r.workspaceName,r.time,s?.name,s?.userCode,s?.userId,s?.classId,s?.userCode || s?.userId ? '已匹配' : '未保存学生标识',r.snapshot?.networkTopic?.scanRecordId || r.snapshot?.paperId,r.snapshot?.pageContext?.examId,r.snapshot?.legacyTaskId || r.taskId,r.presetName,r.mode,r.state,result?.rawScore ?? result?.score,result?.score,d?.a?.score,d?.b?.score,d?.result,result?.gradingMode,result?.totalUsage?.totalTokens,result?.totalUsage?.cachedTokens,policyStatus,issueSummary,result?.recognition?.status,result?.studentAnswer,result?.comment,r.correctionReason,r.receipt?.confirmed ? '是' : '否',r.error,toSecondsCell(paperMs),toSecondsCell(gradeMs),tPrimary.name,toSecondsCell(tPrimary.durationMs),tSecondary.name,toSecondsCell(tSecondary.durationMs),tArbiter.name,toSecondsCell(tArbiter.durationMs),resolution?.outcome,resolution?.at,resolution?.source,resolution?.note,...labels.map(l=>details(result).find(s=>s.label===l)?.score),...labels.map(l=>{const s=details(result).find(s=>s.label===l);return s?.reason || s?.comment;})];
+      return [r.id,r.submissionCode,r.workspaceName,r.time,s?.name,s?.userCode,s?.userId,s?.classId,s?.userCode || s?.userId ? '已匹配' : '未保存学生标识',r.snapshot?.networkTopic?.scanRecordId || r.snapshot?.paperId,r.snapshot?.pageContext?.examId,r.snapshot?.legacyTaskId || r.taskId,r.presetName,r.mode,r.state,result?.rawScore ?? r.originalResult?.score ?? result?.score,result?.score,d?.a?.score,d?.b?.score,d?.result,result?.gradingMode,result?.totalUsage?.totalTokens,result?.totalUsage?.cachedTokens,policyStatus,issueSummary,result?.recognition?.status,result?.studentAnswer,result?.comment,r.correctionReason,r.receipt?.confirmed ? '是' : '否',r.error,toSecondsCell(paperMs),toSecondsCell(gradeMs),tPrimary.name,toSecondsCell(tPrimary.durationMs),tSecondary.name,toSecondsCell(tSecondary.durationMs),tArbiter.name,toSecondsCell(tArbiter.durationMs),resolution?.outcome,resolution?.at,resolution?.source,resolution?.note,...labels.map(l=>details(result).find(s=>s.label===l)?.score),...labels.map(l=>{const s=details(result).find(s=>s.label===l);return s?.reason || s?.comment;})];
     })];
     fs.writeFileSync(file, '\ufeff' + rows.map(row => row.map(cell => {const text=String(cell ?? '');return `"${(/^[=+@-]/.test(text) ? "'"+text : text).replace(/"/g, '""')}"`;}).join(',')).join('\r\n')); return;
   }

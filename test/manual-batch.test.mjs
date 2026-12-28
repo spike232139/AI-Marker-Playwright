@@ -36,6 +36,77 @@ test('自定义份数按成功提交计数并停止，无上限可人工停止�
   }
 });
 
+test('读取下一份答卷失败时不污染上一份已提交记录', async () => {
+  const settings = JSON.parse(fs.readFileSync(new URL('../config.example.json', import.meta.url)));
+  settings.presets[settings.active].scoring = { maxScore: 10, units: [] };
+  settings.presets[settings.active].answer = '模拟参考答案';
+  settings.presets[settings.active].rubric = '模拟评分标准';
+  settings.mode = 'normal';
+  const records = new Map();
+  let reads = 0;
+  const snapshot = { identity: 'paper-1', taskId: 'task', units: [], strongIdentity: true };
+  const platform = {
+    options: { verified: true, submitResponseUrlPattern: 'commit' },
+    async ready() {
+      reads++;
+      if (reads === 1) return snapshot;
+      throw Error('下一份答卷读取失败');
+    },
+    async images() { return [{ data: 'image', hash: 'hash' }]; },
+    async fill() {},
+    async submit() { return { confirmed: true }; },
+    async diagnostic() {}
+  };
+  const store = {
+    records: () => [...records.values()],
+    save: record => records.set(record.id, structuredClone(record)),
+    log() {},
+    async images() { return []; }
+  };
+  const runner = new Runner(platform, store, settings, async () => 'submit', async () => ({ score: 4, comment: '模拟评分依据', subScores: [] }));
+
+  const result = await runner.run();
+  const [record] = [...records.values()];
+  assert.equal(result.paused, true);
+  assert.equal(result.count, 1);
+  assert.equal(record.state, 'submitted');
+  assert.equal(record.error, undefined);
+  assert.equal(record.timing.completedAt !== undefined, true);
+  assert.equal(record.result.score, 4);
+});
+
+test('提交成功后的事件写入失败不改写已经提交的评分记录', async () => {
+  const settings = JSON.parse(fs.readFileSync(new URL('../config.example.json', import.meta.url)));
+  settings.presets[settings.active].scoring = { maxScore: 10, units: [] };
+  settings.presets[settings.active].answer = '模拟参考答案';
+  settings.presets[settings.active].rubric = '模拟评分标准';
+  const records = new Map();
+  let failSubmissionLog = true;
+  const platform = {
+    options: { verified: true, submitResponseUrlPattern: 'commit' },
+    async ready() { return { identity: 'paper-1', taskId: 'task', units: [], strongIdentity: true }; },
+    async images() { return [{ data: 'image', hash: 'hash' }]; },
+    async fill() {},
+    async submit() { return { confirmed: true }; },
+    async diagnostic() {}
+  };
+  const store = {
+    records: () => [...records.values()],
+    save: record => records.set(record.id, structuredClone(record)),
+    log(event) { if (event === 'submitted' && failSubmissionLog) { failSubmissionLog = false; throw Error('提交事件写入失败'); } },
+    async images() { return []; }
+  };
+  const runner = new Runner(platform, store, settings, async () => 'submit', async () => ({ score: 4, comment: '模拟评分依据', subScores: [] }));
+
+  const result = await runner.run();
+  const [record] = [...records.values()];
+  assert.equal(result.paused, true);
+  assert.equal(result.count, 1);
+  assert.equal(record.state, 'submitted');
+  assert.equal(record.error, undefined);
+  assert.equal(record.result.score, 4);
+});
+
 test('预取答卷只有实际显示对应图片时才匹配，歧义及未知增强图片拒绝', async () => {
   const page = new EventEmitter(); const tracker = trackZhixueTopics(page);
   const emit = (scan, path, image, field) => page.emit('response', {url:()=>`https://pt-ali-bj-re.zhixue.com/marking/marking/personal/${path}/`,request:()=>({method:()=> 'POST'}),json:async()=>({code:200,data:{[field]:{detail:{scanRecordId:scan,markingPaperId:'paper',topicImageIds:[image]},item:{id:JSON.stringify([scan])},topicNumStr:'12,-1'}}})});

@@ -36,10 +36,19 @@ export async function listModels(provider,signal) {
     if(!response.ok)throw Error(`模型目录请求失败（${response.status}）`);
     const text = await readModelResponseText(response);
     let value;try{value=JSON.parse(text);}catch{throw Error('模型目录接口返回的不是JSON');}
+    if (!value || typeof value !== 'object') throw Error('模型目录响应格式无法识别，已保留原目录；可手动添加模型');
     if(value.error)throw Error(value.error.message || '模型目录服务返回错误');
     const rows=provider.protocol==='gemini'?value.models:Array.isArray(value)?value:value.data;
     if(!Array.isArray(rows))throw Error('模型目录响应格式无法识别，已保留原目录；可手动添加模型');
-    found.push(...rows.map(m=>typeof m==='string'?m:provider.protocol==='gemini'?m.name?.replace(/^models\//,''):m.id).filter(id=>typeof id==='string'&&id.trim()).map(id=>id.trim()));
+    for (const row of rows) {
+      const id = typeof row === 'string'
+        ? row
+        : row && typeof row === 'object' && !Array.isArray(row)
+          ? (provider.protocol === 'gemini' ? row.name?.replace(/^models\//, '') : row.id)
+          : null;
+      if (typeof id !== 'string' || !id.trim()) throw Error('模型目录条目格式无效，已保留原目录；可手动添加模型');
+      found.push(id.trim());
+    }
     if(provider.protocol!=='gemini'||!value.nextPageToken)return [...new Set(found)];
     if(seenPages.has(value.nextPageToken))throw Error('模型目录分页重复，已保留原目录');
     seenPages.add(value.nextPageToken);address.searchParams.set('pageToken',value.nextPageToken);
@@ -99,6 +108,7 @@ export function extractUsage(json, protocol = 'chat') {
 }
 
 export function extractResponse(json, protocol) {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw Error('模型接口响应格式无效');
   if (json.error) throw Error(json.error.message || '模型服务返回错误');
   if (protocol === 'gemini') {
     const candidate = json.candidates?.[0];
